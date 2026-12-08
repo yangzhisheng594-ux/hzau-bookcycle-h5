@@ -1,11 +1,25 @@
 <template>
   <view class="page-wrap">
     <view class="page-nav"><view class="nav-back" @click="goBack">‹</view><text class="nav-title">{{ pageTitle }}</text></view>
-    <view class="search-bar"><input v-model="keyword" placeholder="输入书名、作者或课程编号" @keyup.enter="search" /><view class="search-action" @click="search">搜索</view></view>
+    <view class="search-bar">
+      <input v-model="keyword" placeholder="书名、作者、课程编号或 ISBN" @input="onKeywordInput" @keyup.enter="search" />
+      <view class="search-action" @click="search">搜索</view>
+    </view>
+
+    <BookLookupCard
+      v-if="lookupState !== 'idle'"
+      :state="lookupState"
+      :book="lookupBook"
+      :message="lookupMessage"
+      :show-apply="false"
+      @retry="retryIsbnLookup"
+    />
+    <view class="section-hint" v-if="lookupState === 'success'">同款在售</view>
+
     <view class="result-count" v-if="hasSearched && !isLoading">为你找到 {{ total }} 本相关书籍</view>
     <view class="book-list" v-if="books.length">
       <view class="book-card" v-for="item in books" :key="item.id" @click="openDetail(item.id)">
-        <img class="cover" v-if="item.coverUrl" :src="item.coverUrl" />
+        <img class="cover" v-if="item.coverUrl" :src="item.coverUrl" loading="lazy" />
         <view class="cover placeholder" v-else>暂无封面</view>
         <view class="book-info"><view class="title">{{ item.title }}</view><view class="meta" v-if="item.author">{{ item.author }}</view><view class="course" v-if="item.courseCode">{{ item.courseCode }}</view><view class="price">¥{{ item.price }}</view></view>
       </view>
@@ -21,6 +35,7 @@
 import { ref, onMounted, onUnmounted } from 'vue';
 import { useRoute } from 'vue-router';
 import * as wx from '../services/wx';
+import BookLookupCard from '../components/BookLookupCard.vue';
 
 const route = useRoute();
 const keyword = ref('');
@@ -35,26 +50,84 @@ const loadFailed = ref(false);
 const collection = ref('');
 const pageTitle = ref('搜索书籍');
 
+// ISBN 直查
+const isbn = ref('');
+const lookupState = ref('idle'); // idle | loading | success | empty | error
+const lookupBook = ref(null);
+const lookupMessage = ref('');
+
+const ISBN_RE = /^\d{9}[\dX]$|^97[89]\d{10}$/i;
+
 onMounted(() => {
   const kw = String(route.query.keyword || '').trim();
+  const isbnParam = String(route.query.isbn || '').replace(/[^0-9Xx]/g, '');
   const col = ['hot', 'recent'].includes(route.query.collection) ? route.query.collection : '';
-  pageTitle.value = col === 'hot' ? '热门教材' : col === 'recent' ? '新书上架' : '搜索书籍';
-  keyword.value = kw;
-  collection.value = col;
-  if (kw || col) loadBooks(true);
+  keyword.value = isbnParam || kw;
+  collection.value = isbnParam ? '' : col;
+  pageTitle.value = isbnParam ? 'ISBN 查询' : col === 'hot' ? '热门教材' : col === 'recent' ? '新书上架' : '搜索书籍';
+  if (isbnParam) {
+    isbn.value = isbnParam;
+    lookupIsbn(isbnParam);
+    loadBooks(true);
+  } else if (kw || col) {
+    loadBooks(true);
+  }
   window.addEventListener('scroll', onReachBottom, { passive: true });
 });
 
 onUnmounted(() => window.removeEventListener('scroll', onReachBottom));
 
+function onKeywordInput() {
+  // 改动关键词即退出 ISBN 模式
+  isbn.value = '';
+  lookupState.value = 'idle';
+  lookupBook.value = null;
+}
+
 function search() {
   const kw = keyword.value.trim();
-  if (kw) { collection.value = ''; pageTitle.value = '搜索书籍'; }
   if (!kw && !collection.value) {
     wx.showToast({ title: '请输入搜索关键词', icon: 'none' });
     return;
   }
+  if (ISBN_RE.test(kw)) {
+    isbn.value = kw;
+    collection.value = '';
+    pageTitle.value = 'ISBN 查询';
+    lookupIsbn(kw);
+    loadBooks(true);
+    return;
+  }
+  isbn.value = '';
+  lookupState.value = 'idle';
+  lookupBook.value = null;
+  if (kw) { collection.value = ''; pageTitle.value = '搜索书籍'; }
   loadBooks(true);
+}
+
+async function lookupIsbn(code) {
+  lookupState.value = 'loading';
+  lookupBook.value = null;
+  lookupMessage.value = '';
+  try {
+    const res = await wx.cloud.callFunction({ name: 'lookupBookByIsbn', data: { isbn: code } });
+    const payload = (res && res.result) || {};
+    if (payload.success && payload.data) {
+      lookupBook.value = payload.data;
+      lookupState.value = 'success';
+    } else {
+      lookupState.value = 'empty';
+      lookupMessage.value = payload.message || '未收录这本书';
+    }
+  } catch (e) {
+    console.error('[SearchPage] ISBN lookup failed:', e);
+    lookupState.value = 'error';
+    lookupMessage.value = '查询失败，请检查网络后重试';
+  }
+}
+
+function retryIsbnLookup() {
+  if (isbn.value) lookupIsbn(isbn.value);
 }
 
 async function loadBooks(reset = false) {
@@ -64,11 +137,13 @@ async function loadBooks(reset = false) {
   loadFailed.value = false;
   try {
     const kw = keyword.value.trim();
-    const type = kw ? 'search' : collection.value === 'hot' ? 'bestseller' : 'recent';
-    const res = await wx.cloud.callFunction({
-      name: 'getBooks',
-      data: { type, searchKeyword: kw, page: pageToLoad, pageSize }
-    });
+    const code = isbn.value;
+    const type = code || kw ? 'search' : collection.value === 'hot' ? 'bestseller' : 'recent';
+    // ISBN 模式按 isbn 字段精确筛同款在售
+    const data = code
+      ? { type, isbn: code, page: pageToLoad, pageSize }
+      : { type, searchKeyword: kw, page: pageToLoad, pageSize };
+    const res = await wx.cloud.callFunction({ name: 'getBooks', data });
     if (!res.result || !res.result.success) throw new Error((res.result && res.result.message) || '搜索失败');
     const result = res.result;
     books.value = reset ? result.data : books.value.concat(result.data || []);
@@ -104,6 +179,7 @@ function openDetail(id) { wx.navigateTo({ url: `/pages/bookDetail/bookDetail?id=
 .search-bar input { flex: 1; min-height: calc(82 * var(--rpx)); color: #2c463b; font-size: calc(26 * var(--rpx)); min-width: 0; }
 .search-action { display: flex; align-items: center; justify-content: center; width: calc(92 * var(--rpx)); height: calc(60 * var(--rpx)); margin-right: calc(10 * var(--rpx)); border-radius: calc(12 * var(--rpx)); background: #166a3f; color: #fff; font-size: calc(24 * var(--rpx)); font-weight: 650; cursor: pointer; flex: none; }
 .result-count { padding: calc(22 * var(--rpx)) calc(4 * var(--rpx)) calc(12 * var(--rpx)); color: #7f9186; font-size: calc(23 * var(--rpx)); }
+.section-hint { padding: calc(22 * var(--rpx)) calc(4 * var(--rpx)) calc(12 * var(--rpx)); color: #166a3f; font-size: calc(24 * var(--rpx)); font-weight: 650; }
 .book-list { padding: 0 calc(20 * var(--rpx)); border: calc(1 * var(--rpx)) solid #ebe8e2; border-radius: calc(22 * var(--rpx)); background: #fff; box-shadow: 0 calc(8 * var(--rpx)) calc(20 * var(--rpx)) rgba(22, 106, 63,.03); }
 .book-card { display: flex; padding: calc(20 * var(--rpx)) 0; border-bottom: calc(1 * var(--rpx)) solid #f0eeea; cursor: pointer; }
 .book-card:last-child { border-bottom: 0; }

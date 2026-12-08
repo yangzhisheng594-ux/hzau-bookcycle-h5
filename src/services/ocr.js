@@ -58,25 +58,17 @@ function guessFromLines(text) {
   return result;
 }
 
-// OpenLibrary ISBN 反查（豆瓣接口有 CORS/密钥限制，这里用开放接口兜底）
+// ISBN 反查：走自建后端（本地华农教材库 → 缓存 → ShowAPI 免费接口），
+// 不再直连 OpenLibrary —— 后者对中文教材几乎查不到。
+import serverService from './server';
+
 async function lookupByIsbn(isbn) {
-  const res = await fetch(`https://openlibrary.org/isbn/${isbn}.json`, { headers: { Accept: 'application/json' } });
-  if (!res.ok) throw new Error('isbn not found');
-  const data = await res.json();
-  let author = '';
-  if (Array.isArray(data.authors) && data.authors[0] && data.authors[0].key) {
-    try {
-      const ares = await fetch(`https://openlibrary.org${data.authors[0].key}.json`);
-      if (ares.ok) author = (await ares.json()).name || '';
-    } catch (e) { /* 作者查询失败不阻塞 */ }
+  const res = await serverService.callFunction({ name: 'lookupBookByIsbn', data: { isbn } });
+  const payload = (res && res.result) || {};
+  if (!payload.success || !payload.data) {
+    throw new Error(payload.message || '未收录这本书');
   }
-  return {
-    title: data.title || '',
-    author,
-    publisher: Array.isArray(data.publishers) && data.publishers.length ? String(data.publishers[0]) : '',
-    edition: Array.isArray(data.publish_date) ? '' : '',
-    isbn: String(isbn)
-  };
+  return payload.data;
 }
 
 // 供扫码功能直接调用：条码/ISBN → 书籍信息（查不到抛错由调用方提示）

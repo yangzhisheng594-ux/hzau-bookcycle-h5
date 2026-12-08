@@ -1210,6 +1210,11 @@ function visibleBooks(query, viewer) {
   }
   if (Number(query.categoryId)) books = books.filter(book => book.categoryId === Number(query.categoryId));
   if (query.courseCode) books = books.filter(book => book.courseCode === query.courseCode);
+  // ISBN 精确匹配（扫码/手输查询后的「同款在售」）
+  if (query.isbn) {
+    const target = String(query.isbn).replace(/[^0-9Xx]/g, '');
+    books = books.filter(book => String(book.isbn || '').replace(/[^0-9Xx]/g, '') === target);
+  }
   // 核心检索维度：专业 + 年级（首页「专业年级荐书」与搜索复用）
   if (query.major) books = books.filter(book => String(book.major || '') === query.major);
   if (query.grade) books = books.filter(book => String(book.grade || '') === query.grade);
@@ -1318,12 +1323,21 @@ async function fetchBookFromShowApi(isbn13) {
   }
 }
 
+// 同一 ISBN 当前在售数量（用于「已有 N 本在售」提示）
+function sellingCountOf(isbn13) {
+  return db.get('books').filter(book =>
+    normalizeBookStatus(book.status) === 'available' &&
+    String(book.isbn || '').replace(/[^0-9Xx]/g, '') === isbn13
+  ).length;
+}
+
 // 注意：必须放在 /api/books/:id 之前，否则 "lookup" 会被当成 id
 app.get('/api/books/lookup', async (req, res) => {
   const raw = normalizeIsbn(req.query.isbn);
   if (raw.length !== 10 && raw.length !== 13) return fail(res, 400, 'ISBN 需为 10 位或 13 位');
   const isbn13 = raw.length === 10 ? isbn10To13(raw) : raw;
   if (!isValidIsbn13(isbn13)) return fail(res, 400, 'ISBN 校验位不正确');
+  const sellingCount = sellingCountOf(isbn13);
 
   // 1) 本地教材索引（华农课程教材，带封面）
   const local = loadIsbnIndex()[isbn13];
@@ -1338,24 +1352,24 @@ app.get('/api/books/lookup', async (req, res) => {
         }
         merged.source = 'local+showapi';
         db.setSetting(`isbn:${isbn13}`, merged);
-        return ok(res, { data: merged });
+        return ok(res, { data: { ...merged, sellingCount } });
       }
     }
-    return ok(res, { data: local });
+    return ok(res, { data: { ...local, sellingCount } });
   }
 
   // 2) 数据库缓存
   const cached = db.getSetting(`isbn:${isbn13}`, null);
-  if (cached) return ok(res, { data: cached });
+  if (cached) return ok(res, { data: { ...cached, sellingCount } });
 
   // 3) ShowAPI 免费接口
   const remote = await fetchBookFromShowApi(isbn13);
   if (remote) {
     db.setSetting(`isbn:${isbn13}`, remote);
-    return ok(res, { data: remote });
+    return ok(res, { data: { ...remote, sellingCount } });
   }
 
-  return fail(res, 404, '未收录该书，请手动填写');
+  return fail(res, 404, '未收录该书，请手动填写', { sellingCount });
 });
 
 app.get('/api/books/:id', (req, res) => {
@@ -1406,6 +1420,10 @@ app.post('/api/books', approvedRequired, (req, res) => {
     return fail(res, 400, '该书籍正在交易或已售出，不能编辑');
   }
   const condition = CONDITIONS.includes(form.condition) ? form.condition : (form.condition ? String(form.condition).slice(0, 10) : '');
+  // 成色是二手书的核心信息：新发布必须选六档之一；编辑历史书允许留空兼容旧数据
+  if (!bookIdToEdit && !CONDITIONS.includes(String(form.condition || ''))) {
+    return fail(res, 400, '请选择书籍成色');
+  }
   const fields = {
     title: title.slice(0, 60),
     author: String(form.author || '').trim().slice(0, 40),

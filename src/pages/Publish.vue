@@ -53,7 +53,22 @@
         </view>
         <view class="input-row"><view class="label">书名<text class="required">*</text></view><input class="input-field" type="text" v-model="formData.title" placeholder="识别失败请手动填写" /></view>
         <view class="input-row"><view class="label">作者</view><input class="input-field" type="text" v-model="formData.author" placeholder="选填" /></view>
-        <view class="input-row"><view class="label">ISBN</view><input class="input-field" type="text" v-model="formData.isbn" placeholder="选填" /></view>
+        <view class="input-row isbn-row">
+          <view class="label">ISBN</view>
+          <input class="input-field" type="text" v-model="formData.isbn" placeholder="扫码或手输 13 位" />
+          <button type="button" class="isbn-query" :disabled="lookupState === 'loading'" @click="queryByInputIsbn">
+            {{ lookupState === 'loading' ? '查询中' : '查询' }}
+          </button>
+        </view>
+        <BookLookupCard
+          v-if="lookupState !== 'idle'"
+          :state="lookupState"
+          :book="lookupBook"
+          :message="lookupMessage"
+          @apply="applyLookup"
+          @retry="retryLookup"
+          @look="lookSameIsbn"
+        />
         <view class="input-row"><view class="label">出版社</view><input class="input-field" type="text" v-model="formData.publisher" placeholder="选填" /></view>
         <view class="input-row"><view class="label">版次</view><input class="input-field" type="text" v-model="formData.edition" placeholder="选填，如：第三版" /></view>
         <view class="input-row"><view class="label">课程编号</view><input class="input-field" type="text" v-model="formData.courseCode" placeholder="选填" /></view>
@@ -152,6 +167,7 @@ import { recognizeBookInfo, lookupBookByIsbn } from '../services/ocr';
 import { MAJORS, GRADES } from '../services/catalog';
 import { compressImageFile } from '../utils/image';
 import { emptyTradeContact, loadTradeContact, syncTradeContact, validateTradeContact, tradeVisibilityHint } from '../services/tradeContact';
+import BookLookupCard from '../components/BookLookupCard.vue';
 
 const route = useRoute();
 const bookId = ref(null);
@@ -186,6 +202,12 @@ const cameraInput = ref(null);
 const scanVisible = ref(false);
 const scanError = ref('');
 let scanner = null;
+
+// ISBN 查询状态（手输 / 扫码共用）
+const lookupState = ref('idle'); // idle | loading | success | empty | error
+const lookupBook = ref(null);
+const lookupMessage = ref('');
+let lastLookupIsbn = '';
 
 onMounted(async () => {
   await loadCategories();
@@ -262,6 +284,9 @@ function resetForm() {
   selectedGradeName.value = '';
   submitting.value = false;
   ocrState.value = '';
+  lookupState.value = 'idle';
+  lookupBook.value = null;
+  lookupMessage.value = '';
 }
 
 async function loadBookDataForEdit(id) {
@@ -449,28 +474,75 @@ async function stopScanner() {
 function closeScanner() { stopScanner(); }
 
 async function handleScannedIsbn(text) {
-  wx.showLoading({ title: '正在查询教材信息…', mask: true });
-  try {
-    const info = await lookupBookByIsbn(text);
-    wx.hideLoading();
-    if (info.title || info.author || info.publisher) {
-      if (info.title) formData.title = info.title;
-      if (info.author) formData.author = info.author;
-      if (info.publisher) formData.publisher = info.publisher;
-      if (info.isbn) formData.isbn = info.isbn;
-      ocrState.value = 'success';
-      wx.showToast({ title: '扫码成功，已自动填充', icon: 'success' });
-    } else {
-      formData.isbn = String(text).replace(/[^0-9Xx]/g, '');
-      ocrState.value = 'failed';
-      wx.showToast({ title: '已记录 ISBN，但未查到教材详情，请手动补充', icon: 'none', duration: 2500 });
-    }
-  } catch (e) {
-    wx.hideLoading();
-    formData.isbn = String(text).replace(/[^0-9Xx]/g, '');
-    ocrState.value = 'failed';
-    wx.showToast({ title: e.message || '扫码查询失败，请手动填写', icon: 'none', duration: 2500 });
+  const isbn = String(text).replace(/[^0-9Xx]/g, '');
+  formData.isbn = isbn;
+  const book = await runLookup(isbn);
+  if (book) {
+    applyLookup();
+    wx.showToast({ title: '扫码成功，已自动填充', icon: 'success' });
   }
+}
+
+/* ---------- ISBN 查询（手输 / 扫码共用） ---------- */
+
+function isValidIsbn(isbn) {
+  if (/^\d{9}[\dX]$/i.test(isbn)) return true;
+  if (!/^97[89]\d{10}$/.test(isbn)) return false;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(isbn[i]) * (i % 2 ? 3 : 1);
+  return (10 - (sum % 10)) % 10 === Number(isbn[12]);
+}
+
+async function queryByInputIsbn() {
+  const isbn = String(formData.isbn || '').replace(/[^0-9Xx]/g, '');
+  if (!isValidIsbn(isbn)) {
+    wx.showToast({ title: '请输入 10 位或 13 位 ISBN', icon: 'none' });
+    return;
+  }
+  await runLookup(isbn);
+}
+
+// 统一查询入口：加载 / 命中 / 未收录 / 失败
+async function runLookup(isbn) {
+  if (lookupState.value === 'loading') return null;
+  lastLookupIsbn = isbn;
+  lookupState.value = 'loading';
+  lookupBook.value = null;
+  lookupMessage.value = '';
+  try {
+    const book = await lookupBookByIsbn(isbn);
+    lookupBook.value = book;
+    lookupState.value = 'success';
+    return book;
+  } catch (e) {
+    const msg = (e && e.message) || '';
+    // 未收录不是故障：保留 ISBN，让用户直接手填
+    lookupState.value = /未收录/.test(msg) ? 'empty' : 'error';
+    lookupMessage.value = msg || '未收录这本书，可直接手填';
+    return null;
+  }
+}
+
+function retryLookup() {
+  if (lastLookupIsbn) runLookup(lastLookupIsbn);
+}
+
+// 把书目写入表单，保留用户已填的售价/成色
+function applyLookup() {
+  const book = lookupBook.value;
+  if (!book) return;
+  if (book.isbn) formData.isbn = book.isbn;
+  if (book.title) formData.title = book.title;
+  if (book.author) formData.author = book.author;
+  if (book.publisher) formData.publisher = book.publisher;
+  if (book.edition) formData.edition = book.edition;
+  if (book.price) formData.originalPrice = String(book.price);
+  wx.showToast({ title: '已填入书籍信息', icon: 'success' });
+}
+
+function lookSameIsbn() {
+  if (!formData.isbn) return;
+  wx.navigateTo({ url: `/pages/search/search?isbn=${encodeURIComponent(formData.isbn)}` });
 }
 
 /* ---------- 图片管理 ---------- */
@@ -512,6 +584,7 @@ async function submitForm() {
 
   if (imageUrls.value.length === 0) { wx.showToast({ title: '请至少上传一张教材图片', icon: 'none' }); return; }
   if (!cleaned.title) { wx.showToast({ title: '请填写书名（识别失败可手动补充）', icon: 'none' }); return; }
+  if (!cleaned.condition) { wx.showToast({ title: '请选择书籍成色', icon: 'none' }); return; }
   if (!cleaned.price || isNaN(parseFloat(cleaned.price)) || parseFloat(cleaned.price) <= 0) {
     wx.showToast({ title: '请填写有效售价', icon: 'none' }); return;
   }
@@ -677,4 +750,23 @@ function deleteBook() {
 .scan-tip { margin-top: calc(14 * var(--rpx)); color: #8f9f94; font-size: calc(21 * var(--rpx)); text-align: center; }
 .scan-error { margin-top: calc(10 * var(--rpx)); color: #b07f16; font-size: calc(21 * var(--rpx)); text-align: center; }
 .scan-cancel { width: 100%; height: calc(76 * var(--rpx)); margin-top: calc(18 * var(--rpx)); border: calc(1 * var(--rpx)) solid #dfe9e1; border-radius: calc(38 * var(--rpx)); background: #fff; color: #3d594c; font-size: calc(26 * var(--rpx)); cursor: pointer; }
+
+/* ISBN 行 + 查询按钮 */
+.isbn-row .input-field { min-width: 0; }
+.isbn-query {
+  flex: none;
+  height: calc(54 * var(--rpx));
+  margin-left: calc(12 * var(--rpx));
+  padding: 0 calc(24 * var(--rpx));
+  border: 0;
+  border-radius: 999px;
+  background: #166a3f;
+  color: #fff;
+  font-size: calc(22 * var(--rpx));
+  font-weight: 600;
+  line-height: calc(54 * var(--rpx));
+  cursor: pointer;
+}
+.isbn-query[disabled] { background: #b9c9c0; cursor: default; }
+.isbn-query::after { border: 0; }
 </style>

@@ -58,6 +58,11 @@ const routes = {
   // 认证与资料
   login: d => request('POST', '/api/auth/login', { body: { clientId: getClientId(), nickName: d.userInfoFromWx && d.userInfoFromWx.nickName, avatarUrl: d.userInfoFromWx && d.userInfoFromWx.avatarUrl } }),
   // 账号系统（邮箱 + 密码）
+  // 注册分两步：先拿前置令牌 → 人机校验后换取验证码 → 带 codeGrant 提交注册。
+  // 后端不认没有 codeGrant 的注册请求（禁止裸 POST 触发发信）。
+  getRegisterToken: () => request('GET', '/api/auth/register-token'),
+  requestEmailCode: d => request('POST', '/api/auth/email-code', { body: d }),
+  getEmailCodeChallenge: () => request('GET', '/api/auth/email-code/challenge'),
   register: d => request('POST', '/api/auth/register', { body: d }),
   loginWithPassword: d => request('POST', '/api/auth/login', { body: d }),
   // 验证码是当前主路径；旧链接走 emailToken（不能用 token —— 请求层会再追加一份用户令牌，撞名）
@@ -92,6 +97,8 @@ const routes = {
   getBooksForHomepage: () => request('GET', '/api/books/homepage'),
   getBooks: d => request('GET', '/api/books?' + qs(d)),
   getBookDetail: d => request('GET', '/api/books/' + d.bookId),
+  // ISBN 查询：本地教材库 → 缓存 → ShowAPI
+  lookupBookByIsbn: d => request('GET', '/api/books/lookup?isbn=' + encodeURIComponent(d.isbn)),
   getUserSellingBooks: d => request('GET', '/api/books/mine?' + qs(d)),
   publishBook: d => request('POST', '/api/books', { body: { ...(d.formData || {}), imageUrls: d.imageFileIDs || d.imageUrls || [], bookIdToEdit: d.bookIdToEdit } }),
   deletePublishedBook: d => request('POST', `/api/books/${d.bookId}/remove`),
@@ -140,6 +147,11 @@ const routes = {
   adminGetLoginRecords: d => request('GET', '/api/admin/login-records?' + qs(d || {}), { admin: true }),
   adminDeleteLoginRecord: d => request('DELETE', `/api/admin/login-records/${d.id}`, { admin: true }),
   adminClearLoginRecords: d => request('POST', '/api/admin/login-records/clear', { admin: true, body: d || {} }),
+  // 注册验证码防护（域名黑名单 / 限流 / 人机校验 / 审计日志）
+  adminGetEmailGuard: () => request('GET', '/api/admin/email-guard', { admin: true }),
+  adminGetEmailGuardLogs: d => request('GET', '/api/admin/email-guard/logs?' + qs(d || {}), { admin: true }),
+  adminSaveEmailGuardSettings: d => request('POST', '/api/admin/email-guard/settings', { admin: true, body: d || {} }),
+  adminClearEmailGuardLogs: d => request('POST', '/api/admin/email-guard/logs/clear', { admin: true, body: d || {} }),
   // 求购帖管理（用户发布的「买书」信息）
   adminGetRequests: d => request('GET', '/api/admin/requests?' + qs(d || {}), { admin: true }),
   adminDeleteRequest: d => request('DELETE', `/api/admin/requests/${d.id}`, { admin: true }),

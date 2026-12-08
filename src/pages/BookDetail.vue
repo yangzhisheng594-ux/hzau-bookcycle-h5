@@ -46,7 +46,7 @@
     </view>
 
     <!-- 其他信息区域 (品相、出版社等) -->
-    <view class="book-extra-info-section" v-if="book.condition || book.publisher || book.publishDate || book.isbn || book.views > 0">
+    <view class="book-extra-info-section" v-if="book.condition || book.publisher || book.edition || book.publishDate || book.isbn || book.views > 0">
       <view class="section-title-detail">其他信息</view>
       <view class="extra-info-grid">
         <view class="extra-info-item" v-if="book.condition">
@@ -57,6 +57,10 @@
           <text class="extra-info-label">出版社:</text>
           <text class="extra-info-value">{{ book.publisher }}</text>
         </view>
+        <view class="extra-info-item" v-if="book.edition">
+          <text class="extra-info-label">版次:</text>
+          <text class="extra-info-value">{{ book.edition }}</text>
+        </view>
         <view class="extra-info-item" v-if="book.publishDate">
           <text class="extra-info-label">出版日期:</text>
           <text class="extra-info-value">{{ book.publishDate }}</text>
@@ -64,6 +68,7 @@
         <view class="extra-info-item" v-if="book.isbn">
           <text class="extra-info-label">ISBN:</text>
           <text class="extra-info-value">{{ book.isbn }}</text>
+          <button type="button" class="copy-isbn" @click="copyIsbn">复制</button>
         </view>
         <view class="extra-info-item" v-if="book.views > 0">
           <text class="extra-info-label">浏览量:</text>
@@ -195,6 +200,17 @@ function onSwiperScroll() {
   if (!el) return;
   const index = Math.round(el.scrollLeft / el.clientWidth);
   if (index !== currentSwiper.value) currentSwiper.value = index;
+}
+
+async function copyIsbn() {
+  const isbn = book.value && book.value.isbn;
+  if (!isbn) return;
+  try {
+    await navigator.clipboard.writeText(String(isbn));
+    wx.showToast({ title: 'ISBN 已复制', icon: 'success' });
+  } catch (e) {
+    wx.showToast({ title: '复制失败，请长按选择', icon: 'none' });
+  }
 }
 
 function goBack() { wx.navigateBack(); }
@@ -357,4 +373,18 @@ function shareBook() {
 .status-trading { background: #fdf6e3; color: #b07f16; }
 .status-sold { background: #f4f4f2; color: #b3b3ae; }
 .own-book-tip { display: flex; flex: 1; align-items: center; justify-content: center; height: calc(76 * var(--rpx)); border-radius: calc(16 * var(--rpx)); background: #f4f6f2; color: #687d71; font-size: calc(25 * var(--rpx)); }
+
+/* ISBN 复制按钮 */
+.copy-isbn {
+  margin-left: calc(10 * var(--rpx));
+  padding: calc(2 * var(--rpx)) calc(12 * var(--rpx));
+  border: calc(1 * var(--rpx)) solid #cfdcd3;
+  border-radius: 999px;
+  background: #fff;
+  color: #3f6b58;
+  font-size: calc(19 * var(--rpx));
+  line-height: 1.5;
+  cursor: pointer;
+}
+.copy-isbn::after { border: 0; }
 </style>
