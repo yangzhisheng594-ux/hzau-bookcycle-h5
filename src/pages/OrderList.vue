@@ -1,7 +1,8 @@
 <template>
   <view class="page-container">
     <view class="page-nav"><view class="nav-back" @click="goBack">‹</view><text class="nav-title">我的订单</text></view>
-    <view class="order-list" v-if="orders.length > 0">
+    <view class="empty-orders" v-if="needLogin"><view class="empty-icon">锁</view><text class="empty-text">请先登录查看订单</text><button class="empty-btn" @click="goLogin">去登录</button></view>
+    <view class="order-list" v-else-if="orders.length > 0">
       <view class="order-card" v-for="item in orders" :key="item.orderId">
         <view class="order-header"><text class="order-id">订单 {{ item.orderNumber }}</text><text class="order-status" :class="'st-' + item.status">{{ item.statusText }}</text></view>
         <view class="product-item" @click="openBook(item.bookId)">
@@ -38,6 +39,7 @@ const pageSize = 20;
 const hasMore = ref(false);
 const isLoading = ref(false);
 const loadFailed = ref(false);
+const needLogin = ref(false);
 
 onMounted(() => {
   const status = route.query.status || 'all';
@@ -69,6 +71,7 @@ async function loadOrders(reset = false) {
   const pageToLoad = reset ? 1 : page.value + 1;
   isLoading.value = true;
   loadFailed.value = false;
+  needLogin.value = false;
   try {
     const res = await wx.cloud.callFunction({
       name: 'getOrders',
@@ -81,7 +84,10 @@ async function loadOrders(reset = false) {
   } catch (error) {
     console.error('[OrderList] loadOrders failed:', error);
     if (reset) orders.value = [];
-    loadFailed.value = true;
+    const msg = String((error && error.message) || '');
+    // 未登录不是「加载失败」，直接引导登录
+    needLogin.value = /登录|UNAUTHORIZED|401/.test(msg);
+    loadFailed.value = !needLogin.value;
     wx.showToast({ title: (error && error.message) || '加载订单失败', icon: 'none' });
   } finally {
     isLoading.value = false;
@@ -138,6 +144,7 @@ function completeOrder(orderId) {
 }
 
 function goToHome() { wx.switchTab({ url: '/pages/index/index' }); }
+function goLogin() { wx.navigateTo({ url: '/pages/auth/auth' }); }
 function goBack() { wx.navigateBack(); }
 function retryLoad() { loadOrders(true); }
 function loadMore() { loadOrders(false); }

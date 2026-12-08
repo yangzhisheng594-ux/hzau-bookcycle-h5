@@ -1,6 +1,15 @@
 <template>
   <view class="container">
     <view class="detail-nav"><view class="nav-back" @click="goBack">‹</view><text class="nav-title">图书详情</text></view>
+
+    <!-- 书籍不存在 / 已下架：整页错误态，避免一直停在「加载中」 -->
+    <view class="load-error-mask" v-if="loadFailed">
+      <view class="load-error-card">
+        <view class="load-error-title">这本书不存在或已下架</view>
+        <view class="load-error-desc">可能已被卖家下架，去看看别的书吧</view>
+        <button class="load-error-btn" @click="goBack">返回</button>
+      </view>
+    </view>
     <!-- 顶部图片和基本信息区域 -->
     <view class="book-main-info-section">
       <!-- 图片区域 -->
@@ -115,14 +124,14 @@
     </view>
 
     <!-- 底部操作栏：状态驱动，确认购买=锁单非支付 -->
-    <view class="bottom-actions" v-if="isOwnBook">
+    <view class="bottom-actions" v-if="!loadFailed && isOwnBook">
       <view class="own-book-tip">这是你发布的书 · 可在「卖书」页管理</view>
     </view>
-    <view class="bottom-actions" v-else-if="bookStatus === 'available'">
+    <view class="bottom-actions" v-else-if="!loadFailed && bookStatus === 'available'">
       <view class="action-button add-to-cart-button" @click="addToCart">加入购物车</view>
       <view class="action-button buy-now-button" @click="buyNow">确认购买</view>
     </view>
-    <view class="bottom-actions" v-else>
+    <view class="bottom-actions" v-else-if="!loadFailed">
       <view class="action-button status-action-button" :class="'status-' + bookStatus" disabled>
         {{ bookStatus === 'locked' ? '已被锁定 · 其他同学交易中' : bookStatus === 'trading' ? '交易中 · 即将完成交付' : '已售出' }}
       </view>
@@ -139,6 +148,7 @@ import { globalData, requireApproved } from '../store';
 const route = useRoute();
 const bookId = ref(null);
 const book = ref({});
+const loadFailed = ref(false);
 const currentSwiper = ref(0);
 const swiperRef = ref(null);
 
@@ -183,13 +193,16 @@ async function loadBookDetail(id) {
       const bookData = res.result.data;
       if (!bookData.imageUrls || !Array.isArray(bookData.imageUrls)) bookData.imageUrls = [];
       book.value = bookData;
+      loadFailed.value = false;
       if (bookData.title) wx.setNavigationBarTitle({ title: bookData.title });
     } else {
+      loadFailed.value = true;
       wx.showToast({ title: (res.result && res.result.message) || '加载失败', icon: 'none' });
     }
   } catch (err) {
     wx.hideLoading();
     console.error('Error calling getBookDetail:', err);
+    loadFailed.value = true;
     wx.showToast({ title: '网络请求失败', icon: 'none' });
   }
 }
@@ -387,4 +400,12 @@ function shareBook() {
   cursor: pointer;
 }
 .copy-isbn::after { border: 0; }
+
+/* 书籍不存在 / 已下架 */
+.load-error-mask { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: calc(48 * var(--rpx)); background: #f6f5f2; }
+.load-error-card { width: 100%; max-width: calc(520 * var(--rpx)); padding: calc(48 * var(--rpx)) calc(32 * var(--rpx)); border-radius: calc(20 * var(--rpx)); background: #fff; text-align: center; box-shadow: 0 calc(8 * var(--rpx)) calc(24 * var(--rpx)) rgba(22, 106, 63, .06); }
+.load-error-title { color: #1f3b2e; font-size: calc(30 * var(--rpx)); font-weight: 750; }
+.load-error-desc { margin-top: calc(12 * var(--rpx)); color: #7d8f83; font-size: calc(23 * var(--rpx)); }
+.load-error-btn { width: calc(240 * var(--rpx)); height: calc(76 * var(--rpx)); margin-top: calc(28 * var(--rpx)); border: 0; border-radius: calc(38 * var(--rpx)); background: #166a3f; color: #fff; font-size: calc(26 * var(--rpx)); cursor: pointer; }
+.load-error-btn::after { border: 0; }
 </style>

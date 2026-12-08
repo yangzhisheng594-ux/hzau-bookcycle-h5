@@ -184,11 +184,18 @@ export function chooseMedia({ count = 9 } = {}) {
 }
 
 // wx.previewImage 等价：全屏轻量预览
+// 注意：不能用 innerHTML 拼接 URL —— 书籍图片地址由卖家提交，拼接会被注入
+// `x" onerror="..."` 这类 payload，形成存储型 XSS。这里用 DOM API 赋值。
 export function previewImage({ current, urls = [] } = {}) {
   const list = urls.length ? urls : [current];
   const wrap = document.createElement('div');
   wrap.className = 'wx-preview-mask';
-  wrap.innerHTML = list.map(u => `<img src="${u}" alt="">`).join('');
+  list.forEach(url => {
+    const img = document.createElement('img');
+    img.setAttribute('alt', '');
+    img.setAttribute('src', String(url || ''));
+    wrap.appendChild(img);
+  });
   wrap.addEventListener('click', () => wrap.remove());
   document.body.appendChild(wrap);
 }

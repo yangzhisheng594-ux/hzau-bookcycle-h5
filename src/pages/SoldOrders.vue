@@ -1,7 +1,8 @@
 <template>
   <view class="page-wrap">
     <view class="page-nav"><view class="nav-back" @click="goBack">‹</view><text class="nav-title">售出订单</text></view>
-    <view class="order-list" v-if="orders.length">
+    <view class="empty" v-if="needLogin">请先登录查看售出订单<button class="empty-btn" @click="goLogin">去登录</button></view>
+    <view class="order-list" v-else-if="orders.length">
       <view class="order-card" v-for="item in orders" :key="item.orderId">
         <view class="order-header"><text>订单 {{ item.orderNumber }}</text><text class="status" :class="'st-' + item.status">{{ item.statusText }}</text></view>
         <view class="book-row">
@@ -28,6 +29,7 @@ import { ref, onMounted, onUnmounted } from 'vue';
 import * as wx from '../services/wx';
 
 const orders = ref([]);
+const needLogin = ref(false);
 const page = ref(1);
 const pageSize = 20;
 const hasMore = ref(false);
@@ -46,6 +48,7 @@ async function loadOrders(reset = false) {
   const pageToLoad = reset ? 1 : page.value + 1;
   isLoading.value = true;
   loadFailed.value = false;
+  needLogin.value = false;
   try {
     const res = await wx.cloud.callFunction({ name: 'getSellerOrders', data: { page: pageToLoad, pageSize } });
     if (!res.result || !res.result.success) throw new Error((res.result && res.result.message) || '加载失败');
@@ -54,7 +57,9 @@ async function loadOrders(reset = false) {
     hasMore.value = Boolean(res.result.pagination && res.result.pagination.hasMore);
   } catch (error) {
     console.error('[SoldOrders] loadOrders failed:', error);
-    loadFailed.value = true;
+    const msg = String((error && error.message) || '');
+    needLogin.value = /登录|UNAUTHORIZED|401/.test(msg);
+    loadFailed.value = !needLogin.value;
     wx.showToast({ title: (error && error.message) || '加载售出订单失败', icon: 'none' });
   } finally {
     isLoading.value = false;
@@ -129,6 +134,7 @@ function cancelOrder(orderId) {
 }
 
 function retryLoad() { loadOrders(true); }
+function goLogin() { wx.navigateTo({ url: '/pages/auth/auth' }); }
 function goBack() { wx.navigateBack(); }
 function loadMore() { loadOrders(false); }
 function onReachBottom() {

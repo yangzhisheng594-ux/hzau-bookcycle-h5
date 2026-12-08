@@ -19,6 +19,18 @@ const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.use(optionalAuth);
 
+// 基础安全响应头（不引入额外依赖；CSP 暂不启用，避免阻断 OCR 的 CDN 资源）
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  if (req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
 const now = db.now;
 const ok = (res, data = {}) => res.json({ success: true, ...data });
 const fail = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
@@ -267,12 +279,20 @@ app.post('/api/auth/login', (req, res) => {
 
 app.post('/api/auth/admin/login', (req, res) => {
   const { password } = req.body || {};
+  // 防暴力破解：同一 IP 每分钟最多 5 次，超限直接 429
+  const ipLimit = security.rateLimit('admin-login:' + clientIp(req), 5, 60 * 1000);
+  if (!ipLimit.ok) {
+    return fail(res, 429, `尝试过于频繁，请 ${ipLimit.retryAfter} 秒后再试`);
+  }
   // 防御：口令未配置时一律拒绝。登录判定是「输入 !== 配置」，配置若是空串，
   // 任何人提交空密码（`'' !== ''` 为 false）就能登进后台。
   if (!config.adminPassword) {
     return fail(res, 503, '后台未配置管理员口令，请设置 ADMIN_PASSWORD 环境变量或 server/site-config.json');
   }
-  if (String(password || '') !== config.adminPassword) return fail(res, 403, '管理员密码错误');
+  if (String(password || '') !== config.adminPassword) {
+    securityLog('admin-login-fail', null, '管理员密码错误', req);
+    return fail(res, 403, '管理员密码错误');
+  }
   ok(res, { token: auth.signAdminToken('admin') });
 });
 
