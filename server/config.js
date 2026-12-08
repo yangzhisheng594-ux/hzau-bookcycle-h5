@@ -127,6 +127,8 @@ module.exports = {
   // 运营方联系方式（管理员微信）：仅用于展示与复制，不含任何敏感信息，
   // 但属于"每个部署各不相同"的值，所以同样走 site-config.json / 环境变量。
   adminWechat: String(process.env.ADMIN_WECHAT || SITE_CONFIG.adminWechat || '').trim(),
+  // ISBN 查询（ShowAPI #1626 免费接口，100 次/天）。留空则只用本地教材索引。
+  showapiAppKey: String(process.env.SHOWAPI_APPKEY || SITE_CONFIG.showapiAppKey || '').trim(),
   lockTimeoutHours,
   tokenTtl: '7d',
   // 运行期数据目录（线上在部署包外，本地在包内）

@@ -12,6 +12,7 @@ const auth = require('./auth');
 const security = require('./security');
 const mailer = require('./mailer');
 const emailCode = require('./emailCode');
+const emailGuard = require('./emailGuard');
 const { sign, optionalAuth, authRequired, adminRequired, approvedRequired } = auth;
 
 const app = express();
@@ -326,6 +327,122 @@ function findUserByAccount(account) {
   return db.get('users').find(u => (u.email && u.email.toLowerCase() === email) || u.nickName === value) || null;
 }
 
+// ── 注册验证码接口的防护（详见 server/emailGuard.js）─────────────────────────
+// 把「发一封注册验证码邮件」拆成两步：
+//   ① GET  /api/auth/register-token  打开注册页时换取前置令牌（绑定来源，禁止裸 POST）
+//   ② POST /api/auth/email-code      人机校验 + 域名黑名单 + 三维限流后才发信
+// 注册接口本身只认第 ② 步换来的 codeGrant，不再直接发信 —— 这样脚本即使直接打
+// /api/auth/register 也发不出任何邮件。
+app.get('/api/auth/register-token', (req, res) => {
+  const ip = clientIp(req);
+  const userAgent = String(req.headers['user-agent'] || '');
+  // 令牌本身签发很便宜，但仍然限速：否则刷令牌本身就能把日志表撑爆
+  const limit = security.rateLimit('reg-token:' + ip, 60, 60 * 60 * 1000);
+  if (!limit.ok) {
+    emailGuard.writeLog({ action: 'register-token', result: 'rate_limited', ip, userAgent, detail: 'PRE_TOKEN_RATE_LIMITED' });
+    return fail(res, 429, '请求过于频繁，请稍后再试');
+  }
+  const { token, expiresIn } = emailGuard.issuePreToken({ ip, userAgent });
+  emailGuard.writeLog({ action: 'register-token', result: 'token_issued', ip, userAgent });
+  ok(res, { registerToken: token, expiresIn, captcha: emailGuard.captchaMode() });
+});
+
+// 内置人机校验题：未配置 hCaptcha 时是主通道；配置了 hCaptcha 时仅作「组件被网络拦掉」的降级通道
+app.get('/api/auth/email-code/challenge', (req, res) => {
+  const mode = emailGuard.captchaMode();
+  if (mode.provider === 'hcaptcha' && !mode.fallback) {
+    return fail(res, 400, '当前使用 hCaptcha，请在前端完成验证');
+  }
+  ok(res, emailGuard.createChallenge());
+});
+
+// 获取注册验证码：唯一会真正发信给未注册邮箱的接口
+app.post('/api/auth/email-code', async (req, res) => {
+  const ip = clientIp(req);
+  const userAgent = String(req.headers['user-agent'] || '');
+  const body = req.body || {};
+  const email = security.normalizeEmail(body.email);
+
+  if (emailGuard.isDisabled()) {
+    return fail(res, 503, '验证码接口当前未启用', { code: 'GUARD_DISABLED' });
+  }
+  if (!security.validateEmail(email)) {
+    emailGuard.writeLog({ action: 'email-code', result: 'invalid_email', email, ip, userAgent });
+    return fail(res, 400, '请填写有效的邮箱地址');
+  }
+
+  // ① 前置令牌：必须是本次打开注册页时下发的，且来源一致
+  const pretoken = emailGuard.verifyPreToken(body.registerToken, { ip, userAgent });
+  if (!pretoken.ok) {
+    emailGuard.writeLog({ action: 'email-code', result: 'token_invalid', email, ip, userAgent, detail: pretoken.code });
+    return fail(res, 403, '请先在注册页面完成操作', { code: pretoken.code });
+  }
+
+  // ② 人机校验
+  const captcha = await emailGuard.verifyCaptcha({
+    captchaToken: body.captchaToken,
+    challengeId: body.challengeId,
+    challengeAnswer: body.challengeAnswer,
+    ip
+  });
+  if (!captcha.ok) {
+    emailGuard.writeLog({ action: 'email-code', result: 'captcha_failed', email, ip, userAgent, detail: captcha.code });
+    return fail(res, 403, captcha.message, { code: captcha.code, mode: captcha.mode });
+  }
+
+  // ③ 域名黑名单 + ④ 单分钟 / 单日 IP / 单日邮箱额度
+  const gate = emailGuard.guardSend({ email, ip });
+  if (!gate.ok) {
+    const blockedByDomain = gate.code === 'EMAIL_DOMAIN_BLOCKED';
+    emailGuard.writeLog({
+      action: 'email-code',
+      result: blockedByDomain ? 'blocked_domain' : 'rate_limited',
+      email, ip, userAgent, detail: gate.code
+    });
+    return fail(res, blockedByDomain ? 400 : 429, gate.message, { code: gate.code, retryAfter: gate.retryAfter });
+  }
+
+  // 已注册邮箱不发码：否则这个接口就成了「给任意已注册用户发信」的通道
+  if (db.get('users').some(u => u.email && u.email.toLowerCase() === email)) {
+    emailGuard.writeLog({ action: 'email-code', result: 'already_registered', email, ip, userAgent });
+    return fail(res, 409, '该邮箱已注册，请直接登录');
+  }
+
+  let issued;
+  try {
+    issued = emailCode.issue({ email, scene: emailCode.SCENE.VERIFY, ip });
+  } catch (e) {
+    emailGuard.writeLog({ action: 'email-code', result: 'send_failed', email, ip, userAgent, detail: 'issue: ' + e.message });
+    return fail(res, 500, '验证码生成失败，请稍后重试');
+  }
+  // 先记账再发信：并发请求下额度才不会被同时穿透（发信失败也计入，避免重试风暴）
+  const grant = emailGuard.issueGrant({ email });
+  emailGuard.writeLog({
+    action: 'email-code', result: 'sent', email, ip, userAgent,
+    detail: captcha.degraded ? 'CAPTCHA_DEGRADED' : (captcha.fallback ? 'CAPTCHA_FALLBACK' : '')
+  });
+
+  let mailRes = { mode: 'dev' };
+  try {
+    mailRes = await mailer.sendEmailCode({
+      to: email, nickName: '', code: issued.code, scene: 'verify', ttlSeconds: issued.ttlSeconds
+    });
+  } catch (e) {
+    emailGuard.writeLog({ action: 'email-code', result: 'send_failed', email, ip, userAgent, detail: 'mail: ' + e.message });
+  }
+  const isSmtp = mailRes && mailRes.mode === 'smtp';
+  const minutes = Math.round(issued.ttlSeconds / 60);
+  ok(res, {
+    mailMode: isSmtp ? 'smtp' : 'dev',
+    message: isSmtp
+      ? `验证码已发送至 ${email}，${minutes} 分钟内有效`
+      : '邮件服务当前不可用，请直接使用下方验证码完成注册',
+    devEmailCode: isSmtp ? '' : issued.code,
+    emailCodeTtlSeconds: issued.ttlSeconds,
+    codeGrant: grant
+  });
+});
+
 // 注册：邮箱 + 密码 + 昵称，注册后需完成邮箱验证（未验证不能发布/购买）
 app.post('/api/auth/register', (req, res) => {
   const { email, password, nickName, confirmPassword } = req.body || {};
@@ -339,6 +456,21 @@ app.post('/api/auth/register', (req, res) => {
   if (confirmPassword !== undefined && String(confirmPassword) !== String(password)) return fail(res, 400, '两次输入的密码不一致');
   const nickCheck = security.validateNickname(nickName);
   if (!nickCheck.ok) return fail(res, 400, nickCheck.message);
+
+  // 防护开启时，注册必须带「验证码已合法发出」的凭证；否则裸 POST 注册会直接发信。
+  // 放在「已注册」判断之前：顺便让脚本无法用 409 / 403 的差异枚举邮箱。
+  const guardEnabled = emailGuard.readConfig().enabled;
+  if (guardEnabled) {
+    const grant = emailGuard.verifyGrant((req.body || {}).codeGrant, normalized);
+    if (!grant.ok) {
+      emailGuard.writeLog({
+        action: 'register', result: 'no_token', email: normalized,
+        ip: clientIp(req), userAgent: String(req.headers['user-agent'] || ''), detail: grant.code
+      });
+      return fail(res, 403, '请先获取邮箱验证码，再完成注册', { code: grant.code });
+    }
+  }
+
   // 黑名单拦截必须早于「邮箱已注册」判断：黑名单账号的邮箱必然已存在，
   // 否则永远只会命中 409「已注册」，拉黑形同虚设
   const blacklistedEmail = db.get('users').find(u => u.blacklisted && u.email && u.email.toLowerCase() === normalized);
@@ -398,19 +530,26 @@ app.post('/api/auth/register', (req, res) => {
 
   // 签发 6 位验证码（新的主路径）。旧的链接令牌仍然写入 emailTokens，
   // 保证历史邮件里的验证链接不会突然失效。
+  //
+  // ⚠️ 防护开启时不在这里发信：验证码已由 POST /api/auth/email-code 发出过，
+  // 这里再发一封会让「一次注册 = 两封邮件」，也绕过了那边的限流账本。
   let issued = null;
-  try {
-    issued = emailCode.issue({ email: normalized, scene: emailCode.SCENE.VERIFY, ip: clientIp(req) });
-  } catch (e) {
-    console.error('[register] 生成邮箱验证码失败：', e.message);
+  if (!guardEnabled) {
+    try {
+      issued = emailCode.issue({ email: normalized, scene: emailCode.SCENE.VERIFY, ip: clientIp(req) });
+    } catch (e) {
+      console.error('[register] 生成邮箱验证码失败：', e.message);
+    }
   }
 
-  const sendTask = issued
-    ? mailer.sendEmailCode({
-        to: normalized, nickName: user.nickName, code: issued.code,
-        scene: 'verify', ttlSeconds: issued.ttlSeconds
-      })
-    : mailer.sendVerificationEmail(normalized, raw, user.nickName);
+  const sendTask = guardEnabled
+    ? Promise.resolve({ mode: 'smtp' })
+    : (issued
+      ? mailer.sendEmailCode({
+          to: normalized, nickName: user.nickName, code: issued.code,
+          scene: 'verify', ttlSeconds: issued.ttlSeconds
+        })
+      : mailer.sendVerificationEmail(normalized, raw, user.nickName));
 
   sendTask.then(mailRes => {
     const session = issueSessionPair(user, req);
@@ -419,9 +558,11 @@ app.post('/api/auth/register', (req, res) => {
     ok(res, {
       ...session,
       mailMode: mailRes.mode,
-      message: isSmtp
-        ? `注册成功，验证码已发送至 ${normalized}，${minutes} 分钟内有效`
-        : '注册成功。邮件服务当前不可用，请直接使用下方验证码完成验证',
+      message: guardEnabled
+        ? `注册成功，验证码已发送至 ${normalized}，5 分钟内有效`
+        : (isSmtp
+          ? `注册成功，验证码已发送至 ${normalized}，${minutes} 分钟内有效`
+          : '注册成功。邮件服务当前不可用，请直接使用下方验证码完成验证'),
       // 只在邮件没真正发出去时回传，供注册者本人自证（账号就是他刚建的，不构成越权）
       devEmailCode: (!isSmtp && issued) ? issued.code : '',
       devVerifyLink: (!isSmtp && !issued) ? mailRes.link : '',
@@ -1032,6 +1173,9 @@ app.get('/api/files/private/:name', (req, res) => {
 
 app.use('/uploads/public', express.static(path.join(config.uploadDir, 'public')));
 
+// 内置静态资源（教材 ISBN 索引封面等）：随代码包发布，与用户上传目录分开
+app.use('/assets', express.static(path.join(__dirname, 'assets')));
+
 /* ================= 分类 / 运营位 ================= */
 
 app.get('/api/categories', (_req, res) => ok(res, { data: db.get('categories') }));
@@ -1101,6 +1245,117 @@ app.get('/api/books/mine', authRequired, (req, res) => {
     .map(book => bookSummary(book, { sellerMap }));
   const page = paginate(books, req.query.page, req.query.pageSize);
   ok(res, { data: page.data, total: page.pagination.totalItems, page: page.pagination.currentPage, pageSize: page.pagination.pageSize, hasMore: page.pagination.hasMore });
+});
+
+/* ================= ISBN 图书信息查询（扫码录入） =================
+ * 查询顺序：本地教材索引 → 数据库缓存 → ShowAPI(#1626 免费接口)
+ * ShowAPI 需配置 SHOWAPI_APPKEY（环境变量或 site-config.json）；未配置时只走本地+缓存。
+ */
+const ISBN_INDEX_FILE = path.join(__dirname, 'assets', 'isbn-index.json');
+let isbnIndexCache = null;
+
+function loadIsbnIndex() {
+  if (isbnIndexCache) return isbnIndexCache;
+  try {
+    isbnIndexCache = JSON.parse(fs.readFileSync(ISBN_INDEX_FILE, 'utf8'));
+  } catch (e) {
+    console.warn('[isbn] 本地索引读取失败:', e.message);
+    isbnIndexCache = {};
+  }
+  return isbnIndexCache;
+}
+
+// 统一成纯数字（ISBN-10 的校验位 X 保留大写）
+function normalizeIsbn(raw) {
+  return String(raw || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+}
+
+// ISBN-10 → ISBN-13，本地索引与缓存统一用 13 位
+function isbn10To13(s) {
+  if (!/^\d{9}[\dX]$/.test(s)) return '';
+  const core = '978' + s.slice(0, 9);
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(core[i]) * (i % 2 ? 3 : 1);
+  return core + ((10 - (sum % 10)) % 10);
+}
+
+function isValidIsbn13(s) {
+  if (!/^97[89]\d{10}$/.test(s)) return false;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(s[i]) * (i % 2 ? 3 : 1);
+  return (10 - (sum % 10)) % 10 === Number(s[12]);
+}
+
+async function fetchBookFromShowApi(isbn13) {
+  const appKey = String(config.showapiAppKey || '').trim();
+  if (!appKey) return null;
+  const url = `https://route.showapi.com/1626-1?appKey=${encodeURIComponent(appKey)}&isbn=${isbn13}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const body = json && json.showapi_res_body;
+    if (!body || Number(body.ret_code) !== 0 || !body.data) return null;
+    const d = body.data;
+    return {
+      isbn: isbn13,
+      title: d.title || '',
+      author: d.author || '',
+      publisher: d.publisher || '',
+      edition: d.edition || '',
+      price: d.price || '',
+      coverUrl: d.img || '',
+      summary: d.gist || '',
+      source: 'showapi'
+    };
+  } catch (e) {
+    console.warn('[isbn] ShowAPI 请求失败:', e.message);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 注意：必须放在 /api/books/:id 之前，否则 "lookup" 会被当成 id
+app.get('/api/books/lookup', async (req, res) => {
+  const raw = normalizeIsbn(req.query.isbn);
+  if (raw.length !== 10 && raw.length !== 13) return fail(res, 400, 'ISBN 需为 10 位或 13 位');
+  const isbn13 = raw.length === 10 ? isbn10To13(raw) : raw;
+  if (!isValidIsbn13(isbn13)) return fail(res, 400, 'ISBN 校验位不正确');
+
+  // 1) 本地教材索引（华农课程教材，带封面）
+  const local = loadIsbnIndex()[isbn13];
+  if (local) {
+    // 本地缺作者/出版社时，若配了 appKey 就用 ShowAPI 补齐（只补空字段，不覆盖本地封面）
+    if ((!local.author || !local.publisher) && config.showapiAppKey) {
+      const remote = await fetchBookFromShowApi(isbn13);
+      if (remote) {
+        const merged = { ...local };
+        for (const key of ['author', 'publisher', 'edition', 'price', 'summary']) {
+          if (!merged[key] && remote[key]) merged[key] = remote[key];
+        }
+        merged.source = 'local+showapi';
+        db.setSetting(`isbn:${isbn13}`, merged);
+        return ok(res, { data: merged });
+      }
+    }
+    return ok(res, { data: local });
+  }
+
+  // 2) 数据库缓存
+  const cached = db.getSetting(`isbn:${isbn13}`, null);
+  if (cached) return ok(res, { data: cached });
+
+  // 3) ShowAPI 免费接口
+  const remote = await fetchBookFromShowApi(isbn13);
+  if (remote) {
+    db.setSetting(`isbn:${isbn13}`, remote);
+    return ok(res, { data: remote });
+  }
+
+  return fail(res, 404, '未收录该书，请手动填写');
 });
 
 app.get('/api/books/:id', (req, res) => {
@@ -1573,7 +1828,7 @@ app.get('/api/admin/stats', adminRequired, (_req, res) => {
       // 存储占用：把「服务器到底存了多少」直接摆到概览上
       storage: (() => {
         let dataBytes = 0;
-        try { dataBytes = fs.statSync(config.dataFile).size; } catch (e) { /* 尚未落盘 */ }
+        try { dataBytes = fs.statSync(db.sqliteFile || config.dataFile).size; } catch (e) { /* 尚未落盘 */ }
         const pub = dirStat(path.join(config.uploadDir, 'public'));
         const priv = dirStat(path.join(config.uploadDir, 'private'));
         return {
@@ -1981,7 +2236,7 @@ function cleanupData({ dryRun = false, purgeOrphans = false } = {}) {
 // 存储占用：直接回答「服务器上到底存了多少、大头在哪」
 app.get('/api/admin/storage', adminRequired, (_req, res) => {
   let dataBytes = 0;
-  try { dataBytes = fs.statSync(config.dataFile).size; } catch (e) { /* 尚未落盘 */ }
+  try { dataBytes = fs.statSync(db.sqliteFile || config.dataFile).size; } catch (e) { /* 尚未落盘 */ }
   const collections = db.collections.map(name => {
     const list = db.get(name);
     return { name, count: list.length, bytes: Buffer.byteLength(JSON.stringify(list)) };
@@ -1996,7 +2251,7 @@ app.get('/api/admin/storage', adminRequired, (_req, res) => {
   ok(res, {
     data: {
       // 真实路径（线上在部署包外），别再写死 'server/data/db.json' —— 会误导排障
-      dataFile: config.dataFile,
+      dataFile: db.sqliteFile || config.dataFile,
       outsidePackage: Boolean(config.outsidePackage),
       backupDir: db.backupDir,
       dataBytes,
@@ -2025,7 +2280,7 @@ app.get('/api/admin/backup', adminRequired, (req, res) => {
       bytes,
       counts,
       // 还原说明一并返回，避免日后拿到文件不知道怎么用
-      restoreHint: '把 db 字段的内容覆盖到线上 server/data/db.json 后重启服务即可还原',
+      restoreHint: '停服后把 db 字段写为数据目录下的 db.json、删除同目录 db.sqlite，再启动——启动时会自动从 JSON 导入重建 SQLite',
       db: payload
     }
   });
@@ -2422,6 +2677,70 @@ app.post('/api/admin/logs/clear', adminRequired, (req, res) => {
   ok(res, { message: `已清空 ${removed} 条操作日志`, count: removed });
 });
 
+/* ================= 注册验证码防护：后台查询与配置 =================
+ * 只读日志 + 可调阈值 + hCaptcha 密钥。托管沙箱没有环境变量注入入口，
+ * 所以密钥必须能从后台落库，改完立刻生效（emailGuard 每次调用都重读配置）。
+ */
+app.get('/api/admin/email-guard', adminRequired, (_req, res) => {
+  ok(res, { data: emailGuard.stats() });
+});
+
+app.get('/api/admin/email-guard/logs', adminRequired, (req, res) => {
+  const q = req.query || {};
+  ok(res, {
+    data: emailGuard.listLogs({ limit: q.limit, result: q.result, flagged: q.flagged }),
+    stats: emailGuard.stats()
+  });
+});
+
+app.post('/api/admin/email-guard/settings', adminRequired, (req, res) => {
+  const body = req.body || {};
+  const saved = db.getSetting('emailGuard', {}) || {};
+  const next = { ...saved };
+  const pickNum = (key, min, max) => {
+    if (body[key] === undefined) return;
+    const n = Number(body[key]);
+    if (Number.isFinite(n) && n >= min && n <= max) next[key] = Math.floor(n);
+  };
+  pickNum('ipPerMinute', 1, 100);
+  pickNum('ipPerDay', 1, 1000);
+  pickNum('emailPerDay', 1, 100);
+  if (typeof body.hcaptchaSiteKey === 'string') next.hcaptchaSiteKey = body.hcaptchaSiteKey.trim();
+  // 密钥只写不清：传空串表示「不修改」，要清空请显式传 clearSecret:true
+  if (typeof body.hcaptchaSecret === 'string' && body.hcaptchaSecret.trim()) next.hcaptchaSecret = body.hcaptchaSecret.trim();
+  if (body.clearSecret === true) next.hcaptchaSecret = '';
+  if (Array.isArray(body.blockedDomains)) next.blockedDomains = body.blockedDomains.map(s => String(s).trim().toLowerCase()).filter(Boolean);
+  if (Array.isArray(body.allowDomains)) next.allowDomains = body.allowDomains.map(s => String(s).trim().toLowerCase()).filter(Boolean);
+  if (body.captchaFallback !== undefined) next.captchaFallback = Boolean(body.captchaFallback);
+  db.setSetting('emailGuard', next);
+  const cfg = emailGuard.readConfig();
+  adminLog('email-guard.update', 'settings', 'emailGuard', '更新验证码防护配置', req.admin.id);
+  ok(res, {
+    message: '已保存',
+    data: {
+      ipPerMinute: cfg.ipPerMinute,
+      ipPerDay: cfg.ipPerDay,
+      emailPerDay: cfg.emailPerDay,
+      captcha: emailGuard.captchaMode(cfg),
+      hasSecret: Boolean(cfg.hcaptchaSecret)
+    }
+  });
+});
+
+app.post('/api/admin/email-guard/logs/clear', adminRequired, (req, res) => {
+  const keepDays = Number((req.body || {}).keepDays) || 0;
+  const list = db.get('emailCodeLogs');
+  let removed = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (keepDays > 0 && !olderThanDays(list[i].createdAt, keepDays)) continue;
+    list.splice(i, 1);
+    removed++;
+  }
+  db.persist();
+  adminLog('email-guard.logs.clear', 'emailCodeLog', 'all', `清空验证码日志 ${removed} 条`, req.admin.id);
+  ok(res, { message: `已清空 ${removed} 条日志`, count: removed });
+});
+
 /* ================= 静态托管 ================= */
 
 const distDir = path.join(__dirname, '..', 'dist');
@@ -2498,7 +2817,7 @@ function migrateUploadsFromPackage() {
 
 app.listen(config.port, () => {
   console.log(`[华农书循环] server listening on :${config.port}`);
-  console.log(`[华农书循环] 数据文件：${config.dataFile}（备份区：${db.backupDir}）`);
+  console.log(`[华农书循环] 数据文件：${db.sqliteFile || config.dataFile}（备份区：${db.backupDir}）`);
   console.log(`[华农书循环] 数据目录在部署包外：${config.outsidePackage ? '是（部署不会覆盖）' : '否（本地开发模式）'}`);
   console.log(`[华农书循环] 上传目录：${config.uploadDir}`);
   const st = mailer.getStatus();
