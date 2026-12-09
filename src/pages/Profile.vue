@@ -51,7 +51,12 @@
 
     <!-- ========== 入口二：设置（账号安全 / 隐私 / 分享 / 退出 / 注销 都在里面） ========== -->
     <view class="entry-list">
-      <view class="entry-row" @click="navigateToSettings">
+      <view class="entry-row" @click="enableDesktopNotify">
+      <text class="entry-icon">铃</text>
+      <text class="entry-label">开启桌面通知</text>
+      <text class="entry-arrow">{{ notifyEnabled ? '已开启' : '开启 ›' }}</text>
+    </view>
+    <view class="entry-row" @click="navigateToSettings">
         <view class="entry-main">
           <text class="entry-title">设置</text>
           <text class="entry-sub">登录账号、修改密码、身份认证、联系方式公开范围</text>
@@ -71,6 +76,7 @@ defineOptions({ name: 'ProfilePage' });
 
 const userInfo = ref({});
 const isLoggedIn = ref(false);
+const notifyEnabled = ref(typeof Notification !== 'undefined' && Notification.permission === 'granted');
 const orderCounts = ref({ locked: 0, trading: 0, completed: 0 });
 
 const verifyStatus = computed(() => globalData.verifyStatus || 'none');
@@ -189,6 +195,21 @@ function navigateToEditProfile() {
   if (!isLoggedIn.value) { handleLoginTap(); return; }
   wx.navigateTo({ url: '/pages/editProfile/editProfile' });
 }
+function enableDesktopNotify() {
+  if (typeof Notification === 'undefined') {
+    wx.showToast({ title: '当前浏览器不支持桌面通知', icon: 'none' });
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    wx.showToast({ title: '已开启，保持页面打开即可收到', icon: 'none' });
+    return;
+  }
+  Notification.requestPermission().then(r => {
+    notifyEnabled.value = r === 'granted';
+    wx.showToast({ title: r === 'granted' ? '已开启' : '未授权，站内信仍会保存', icon: 'none' });
+  });
+}
+
 function navigateToSettings() {
   if (!isLoggedIn.value) { handleLoginTap(); return; }
   wx.navigateTo({ url: '/pages/settings/settings' });

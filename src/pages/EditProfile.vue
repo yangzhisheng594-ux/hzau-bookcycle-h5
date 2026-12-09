@@ -85,7 +85,7 @@
         <view class="input-row" v-if="contactMode === 'wecom'"><text class="input-label">企业微信号</text><input class="input-field" v-model="wecomId" placeholder="选填" maxlength="40" /></view>
       </view>
       <view class="card" v-if="contactMode === 'phone'">
-        <text class="block-note">选择手机号后，对方只能看到脱敏号码，需你同意才能查看完整号码。建议用小号。</text>
+        <text class="block-note">选择手机号后，别人下单就能看到完整号码并加你微信。建议用小号，别用日常号。</text>
       </view>
       <view class="card" v-if="contactMode === 'none'">
         <text class="block-note">不留任何联系方式。有人下单后系统会在订单会话里通知你，你确认出售后才开放企业微信搜索名。</text>
@@ -117,9 +117,9 @@ const wecomId = ref('');
 const savingMode = ref(false);
 
 const modeOptions = [
-  { key: 'wecom', label: '企业微信实名（推荐）', desc: '搜索名 + 专业年级，可搜到真人、可拉黑' },
-  { key: 'wecom_name', label: '只留搜索名', desc: '不给企业微信号，同名需自行核对' },
-  { key: 'phone', label: '手机号兜底', desc: '默认脱敏，需你同意才看完整号' },
+  { key: 'wecom', label: '企业微信实名（推荐）', desc: '下单后对方可见姓名+专业年级+企业微信号' },
+  { key: 'wecom_name', label: '只留搜索名', desc: '只给名字和专业年级，不给企业微信号' },
+  { key: 'phone', label: '手机号兜底', desc: '下单后对方可见完整手机号，建议用小号' },
   { key: 'none', label: '什么都不留', desc: '你确认出售后才开放联系方式' },
 ];
 

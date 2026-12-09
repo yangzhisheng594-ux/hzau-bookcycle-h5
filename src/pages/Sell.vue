@@ -1,6 +1,16 @@
 <template>
   <view class="container">
-    <view class="page-nav"><text class="page-nav-title">华农书循环</text><view class="nav-publish-link" @click="navigateToPublishNew">发布闲置书 ›</view></view>
+    <view class="page-nav"><text class="page-nav-title">华农书循环</text></view>
+
+    <!-- 发布入口：卖书 tab 的第一件事就是发布，不做成右上角小链接 -->
+    <view class="publish-hero" @click="navigateToPublishNew">
+      <view class="publish-hero-icon">+</view>
+      <view class="publish-hero-text">
+        <view class="publish-hero-title">发布闲置书</view>
+        <view class="publish-hero-desc">拍照或扫 ISBN，填书名和成色就能卖</view>
+      </view>
+      <view class="publish-hero-arrow">›</view>
+    </view>
 
     <!-- 主区：书市浏览（别人发布的在售教材，可点进购买） -->
     <view class="section market-section">
@@ -32,7 +42,8 @@
       </view>
 
       <view class="list-footer-tip">
-        <view class="load-more-text" v-if="isLoadingMarket && hasMoreMarket">正在加载更多...</view>
+        <view class="load-more-text" v-if="isLoadingMarket && hasMoreMarket && marketPage < MAX_AUTO_PAGES">正在加载更多...</view>
+        <view class="none-tip" v-else-if="marketPage >= MAX_AUTO_PAGES && marketBooks.length > 0">已展示 {{ marketBooks.length }} 本，用上方「搜索」找得更准</view>
         <view class="load-more-text" v-else-if="!isLoadingMarket && hasMoreMarket && marketBooks.length > 0" @click="loadMoreMarket">点击加载更多</view>
         <view class="no-more-text" v-else-if="!hasMoreMarket && marketBooks.length > 0">已经到底啦~</view>
       </view>
@@ -100,6 +111,10 @@ const PAGE_NAME = 'sellPage';
 
 const BOOK_STATUS_TEXT = { available: '可购买', locked: '已锁定', trading: '交易中', sold: '已售出' };
 function statusText(status) { return BOOK_STATUS_TEXT[status] || '可购买'; }
+
+// 单页触底加载上限：库里 8000+ 本，无限追加会把 DOM 撑爆、滚动事件把 CPU 打满。
+// 到上限后引导用户用搜索找更精确的书，而不是一直往下滚。
+const MAX_AUTO_PAGES = 8;
 
 const marketBooks = ref([]);
 const hasMoreMarket = ref(true);
@@ -284,12 +299,26 @@ function submitSearch(keyword) {
   wx.navigateTo({ url: `/pages/search/search?keyword=${kw}` });
 }
 
+// 节流 + 单次只加载一个列表：之前每次 scroll 都同时触发三个列表各加载一页，
+// 一秒几十次事件会把 CPU 打满，且三个列表无限追加 DOM。
+let lastReachAt = 0;
 function onReachBottom() {
-  const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 80;
+  const nowTs = Date.now();
+  if (nowTs - lastReachAt < 400) return;
+  const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
   if (!nearBottom) return;
-  if (hasMoreMarket.value && !isLoadingMarket.value) loadMarketBooks(false);
-  if (hasMoreMy.value && !isLoadingMy.value) loadMyBooks(false);
-  if (hasMoreSeeking.value && !isLoadingSeeking.value) loadSeekingBooks(false);
+  lastReachAt = nowTs;
+  if (hasMoreMarket.value && !isLoadingMarket.value && marketPage.value < MAX_AUTO_PAGES) {
+    loadMarketBooks(false);
+    return;
+  }
+  if (hasMoreMy.value && !isLoadingMy.value && myPage.value < MAX_AUTO_PAGES) {
+    loadMyBooks(false);
+    return;
+  }
+  if (hasMoreSeeking.value && !isLoadingSeeking.value && seekingPage.value < MAX_AUTO_PAGES) {
+    loadSeekingBooks(false);
+  }
 }
 </script>
 
@@ -336,4 +365,12 @@ function onReachBottom() {
 .publish-guidance-button { display: flex; align-items: center; justify-content: center; height: calc(66 * var(--rpx)); margin-top: calc(22 * var(--rpx)); padding: 0 calc(30 * var(--rpx)); border-radius: calc(33 * var(--rpx)); background: #166a3f; color: #fff; font-size: calc(25 * var(--rpx)); }
 .list-footer-tip { padding-top: calc(18 * var(--rpx)); color: #9faea4; font-size: calc(23 * var(--rpx)); text-align: center; }
 .load-more-text { cursor: pointer; }
+
+.publish-hero { display: flex; align-items: center; margin: calc(8 * var(--rpx)) 0 calc(20 * var(--rpx)); padding: calc(22 * var(--rpx)) calc(24 * var(--rpx)); border: calc(1 * var(--rpx)) solid #d9e8de; border-radius: calc(18 * var(--rpx)); background: #f2f8f3; cursor: pointer; }
+.publish-hero-icon { display: flex; align-items: center; justify-content: center; flex: none; width: calc(64 * var(--rpx)); height: calc(64 * var(--rpx)); border-radius: calc(16 * var(--rpx)); background: #166a3f; color: #fff; font-size: calc(44 * var(--rpx)); line-height: 1; }
+.publish-hero-text { flex: 1; min-width: 0; margin-left: calc(18 * var(--rpx)); }
+.publish-hero-title { color: #1f3b2e; font-size: calc(27 * var(--rpx)); font-weight: 750; }
+.publish-hero-desc { margin-top: calc(6 * var(--rpx)); color: #7d8f83; font-size: calc(21 * var(--rpx)); }
+.publish-hero-arrow { flex: none; color: #9bb0a2; font-size: calc(40 * var(--rpx)); }
+.none-tip { color: #9faea4; }
 </style>

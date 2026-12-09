@@ -108,6 +108,21 @@ function hasOrderBetween(a, b) {
      (String(o.buyerId) === y && String(o.sellerId) === x)));
 }
 
+// 交易通知：站内信是唯一零成本、无需外部凭证的通道。
+// 卖家不在线时浏览器弹窗收不到，所以站内信必须写库，浏览器弹窗只是锦上添花。
+function notifyUser(userId, type, title, content) {
+  if (!userId) return null;
+  return db.insert('notifications', {
+    id: db.nextId('notification'),
+    userId, type, title, content: String(content || '').slice(0, 300),
+    read: false, createdAt: now(),
+  }).id;
+}
+function bookTitleOf(bookId) {
+  const b = db.findById('books', bookId);
+  return b ? String(b.title || '一本书').slice(0, 30) : '一本书';
+}
+
 // 四档：wecom（企业微信实名，默认）/ wecom_name（只留搜索名）/ phone（手机号兜底）/ none（什么都不留）
 const CONTACT_MODES = ['wecom', 'wecom_name', 'phone', 'none'];
 function effectiveContactMode(owner) {
@@ -174,21 +189,30 @@ function contactBlock(owner, viewer) {
       mode, createdAt: now(),
     });
   }
+  // 卖家选了公开档，就是愿意让下单的人拿到这些信息 —— 别替用户藏。
+  // 只有 none 档（什么都没留）才靠平台会话沟通。
   const result = {
     visible: true, mode, isSelf,
     wecomName: (owner && owner.wecomName) || '',
     wecomId: (owner && owner.wecomId) || '',
+    realName: (owner && owner.wecomName) || '',
+    major: (owner && owner.major) || '',
+    grade: (owner && owner.grade) || '',
     qq: '', wechat: '', phone: '',
     meetPoint: (owner && owner.defaultMeetPoint) || '',
     phoneRevealPending: false,
   };
-  if (mode === 'wecom' || mode === 'wecom_name') return result;
+  if (mode === 'wecom') return result;                       // 企业微信实名：搜索名 + 企业微信号 + 专业年级，全给
+  if (mode === 'wecom_name') { result.wecomId = ''; return result; } // 只留名字：不给企业微信号
   if (mode === 'phone') {
-    result.phone = maskPhone(owner && owner.contactPhone);
-    result.qq = maskContact(owner && owner.contactQq);
-    result.phoneRevealPending = !isSelf && Boolean(owner && owner.contactPhone);
+    // 手机号档是用户主动选的兜底渠道，下单后给完整号码 —— 加微信后直接交易
+    result.phone = (owner && owner.contactPhone) || '';
+    result.qq = (owner && owner.contactQq) || '';
+    result.wechat = (owner && owner.contactWechat) || '';
     return result;
   }
+  // none 档：卖家确认交易后会话里沟通，字段都是空的
+  result.wecomName = ''; result.wecomId = ''; result.realName = '';
   return result;
 }
 
@@ -1784,6 +1808,9 @@ function lockBookForOrder(book, buyer) {
   });
   db.persist(['orders', 'books', 'chats']);
   invalidateHomepageCache();
+  notifyUser(book.sellerId, 'order_new', '有人下单了',
+    `${bookTitleOf(book.id)} 有人下单，可在「订单-沟通」里确认是否出售。`);
+  db.persist(['notifications']);
   return { ok: true, order };
 }
 
@@ -1868,6 +1895,9 @@ app.post('/api/orders/:id/trading', authRequired, (req, res) => {
   order.tradingAt = now();
   if (book) { book.status = 'trading'; book.updatedAt = now(); }
   db.persist();
+  notifyUser(order.buyerId, 'order_trading', '卖家已确认出售',
+    `${bookTitleOf(order.bookId)} 卖家已确认，联系方式已开放，可约线下交付。`);
+  db.persist(['notifications']);
   ok(res, { message: '已确认交易，等待双方完成线下交付', data: orderSummary(order) });
 });
 
@@ -1881,6 +1911,9 @@ app.post('/api/orders/:id/complete', authRequired, (req, res) => {
   order.completedAt = now();
   if (book) { book.status = 'sold'; book.updatedAt = now(); }
   db.persist();
+  notifyUser(order.buyerId, 'order_completed', '交易已完成', `${bookTitleOf(order.bookId)} 交易完成。`);
+  notifyUser(order.sellerId, 'order_completed', '交易已完成', `${bookTitleOf(order.bookId)} 交易完成，书已自动下架。`);
+  db.persist(['notifications']);
   ok(res, { message: '交易完成，感谢使用华农书循环', data: orderSummary(order) });
 });
 
@@ -1895,6 +1928,9 @@ app.post('/api/orders/:id/cancel', authRequired, (req, res) => {
   order.cancelReason = String((req.body || {}).reason || (order.buyerId === req.user.id ? '买家取消' : '卖家取消')).slice(0, 100);
   releaseBook(book, order);
   db.persist();
+  const other = order.buyerId === req.user.id ? order.sellerId : order.buyerId;
+  notifyUser(other, 'order_cancelled', '订单已取消', `${bookTitleOf(order.bookId)} 的订单已取消。`);
+  db.persist(['notifications']);
   ok(res, { message: '订单已取消，商品已恢复可购买', data: orderSummary(order) });
 });
 
@@ -1952,7 +1988,9 @@ app.post('/api/chats/:orderId/message', authRequired, (req, res) => {
   };
   chat.lastMessageAt = msg.createdAt;
   db.insert('chatMessages', msg);
-  db.persist(['chats']);
+  notifyUser(order.buyerId === req.user.id ? order.sellerId : order.buyerId,
+    'chat_message', '收到新消息', `${(req.user.nickName || '对方')}：${content.slice(0, 40)}`);
+  db.persist(['chats', 'notifications']);
   ok(res, { data: msg });
 });
 
@@ -1997,6 +2035,10 @@ function sweepTimeoutOrders() {
       order.cancelledAt = now();
       order.cancelReason = '订单超时自动关闭';
       releaseBook(db.findById('books', order.bookId), order);
+      notifyUser(order.buyerId, 'order_timeout', '订单超时已关闭',
+        `${bookTitleOf(order.bookId)} 长时间未确认，订单已关闭。`);
+      notifyUser(order.sellerId, 'order_timeout', '订单超时已关闭',
+        `${bookTitleOf(order.bookId)} 长时间未确认，订单已关闭，书已恢复在售。`);
       changed = true;
     }
   }
