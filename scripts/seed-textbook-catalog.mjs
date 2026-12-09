@@ -175,7 +175,9 @@ function buildBooks(sellers, categoryIdByName) {
       condition,
       price,
       originalPrice: originalPrice || null,
-      courseCode: item.courseCode || '',
+      // 数据集里有部分课程代码混进了课程英文名（形如 464645VeterinaryMicrobiology…），
+      // 这类脏值直接丢空，别出现在卡片上
+      courseCode: /^[A-Za-z]{0,6}\d{3,8}$/.test(String(item.courseCode || '')) ? item.courseCode : '',
       major: item.major || '',
       grade: item.grade || '',
       description: buildDescription(item, condition),

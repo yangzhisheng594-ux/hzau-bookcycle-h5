@@ -49,6 +49,18 @@ const records = table.slice(1)
 
 const isbnIndex = JSON.parse(fs.readFileSync(ISBN_INDEX, 'utf8'));
 
+/* 源数据里有些课程名把课程代码和英文课名拼在了一起，
+ * 例如「兽医微生物学动科464645VeterinaryMicrobiology动医」。
+ * 从第一个 3 位以上数字处截断，只留中文主体；英文课名（大学英语）不受影响。
+ */
+function cleanCourseName(name) {
+  return String(name || '')
+    .replace(/\d{3,}.*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+
 /* ---------------- 年级映射 ---------------- */
 
 function semesterToGrade(n) {
@@ -250,7 +262,7 @@ for (const r of records) {
 for (const r of records) {
   const sem = parseSemester(r['学期']);
   if (!sem) continue;
-  const courseName = r['课程名称'];
+  const courseName = cleanCourseName(r['课程名称']);
   const dsTitle = r['教材名称'];
   const dsIsbn = r['ISBN'];
 
