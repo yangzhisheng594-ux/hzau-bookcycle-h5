@@ -1302,7 +1302,12 @@ app.get('/api/books/homepage', (req, res) => {
     return ok(res, { data: homepageCache });
   }
   const books = db.get('books').filter(book => normalizeBookStatus(book.status) === 'available');
-  const bestsellers = books.slice().sort((a, b) => b.views - a.views).slice(0, 3);
+  // 「本周热选」只能从真正被浏览过的书里选：views 全为 0 时（新站/新库）排序取前 3
+  // 会退化成「按插入顺序取最新 3 本」，把它们从「新书上架」里挤掉，导致刚发布的书首页看不到。
+  const bestsellers = books
+    .filter(book => Number(book.views || 0) > 0)
+    .sort((a, b) => b.views - a.views)
+    .slice(0, 3);
   const bestsellerIds = new Set(bestsellers.map(book => book.id));
   const recentReleases = books
     .filter(book => !bestsellerIds.has(book.id))

@@ -1,14 +1,14 @@
 {
-  "name": "hzau-bookcycle-h5",
+  "name": "bnbu-bookcycle-h5",
   "private": true,
   "version": "1.0.0",
-  "description": "华农书循环 · 校园二手教材流转平台（H5，Vue3 + Node）",
+  "description": "BNBU 书循环 · 微信小程序等价迁移 H5 网页版",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "start": "node server/index.js",
-    "test": "node server/.t/test-api.mjs && node server/.t/test-auth.mjs && node server/.t/test-login-security.mjs && node server/.t/test-mail.mjs && node server/.t/test-emailcode.mjs && node server/.t/test-datadir.mjs && node server/.t/test-lifecycle.mjs && node server/.t/test-timeout.mjs && node server/.t/test-profile.mjs",
+    "start": "node server/start.js",
+    "test": "node server/.t/test-api.mjs && node server/.t/test-auth.mjs && node server/.t/test-login-security.mjs && node server/.t/test-mail.mjs && node server/.t/test-emailcode.mjs && node server/.t/test-email-guard.mjs && node server/.t/test-datadir.mjs && node server/.t/test-lifecycle.mjs && node server/.t/test-timeout.mjs && node server/.t/test-profile.mjs && node server/.t/test-properties.mjs",
     "test:api": "node server/.t/test-api.mjs",
     "test:auth": "node server/.t/test-auth.mjs",
     "test:login": "node server/.t/test-login-security.mjs",
@@ -22,7 +22,8 @@
     "deploy:status": "node scripts/deploy-guard.mjs status",
     "deploy:prep": "node scripts/deploy-guard.mjs prep",
     "deploy:restore": "node scripts/deploy-guard.mjs restore",
-    "test:profile": "node server/.t/test-profile.mjs"
+    "test:profile": "node server/.t/test-profile.mjs",
+    "test:guard": "node server/.t/test-email-guard.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
