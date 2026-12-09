@@ -51,7 +51,7 @@ async function main() {
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
     env: {
       ...process.env, PORT: String(PORT), DATA_FILE, MAIL_CONFIG_FILE, ADMIN_PASSWORD,
-      LOGIN_IP_LIMIT: '10000', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000', EMAIL_GUARD_DISABLED: '1'
+      LOGIN_IP_LIMIT: '10000', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000', EMAIL_GUARD_DISABLED: '1', READ_RATE_PER_MIN: '1000000', SEARCH_RATE_PER_MIN: '1000000'
     },
     stdio: 'ignore'
   });

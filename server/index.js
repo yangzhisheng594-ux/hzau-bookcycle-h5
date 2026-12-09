@@ -18,6 +18,28 @@ const { sign, optionalAuth, authRequired, adminRequired, approvedRequired } = au
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
+
+/* ================= 读接口限流 =================
+ * 之前所有 GET 开放接口都没有限制：一个脚本或一台肉鸡就能把带宽、CPU、数据库连接吃满，
+ * 而受害者是同一个校园网出口下的正常学生。搜索比列表贵十几倍（全表模糊匹配），单独收紧。
+ */
+const READ_RATE_PER_MIN = Number(process.env.READ_RATE_PER_MIN) || 300;
+const SEARCH_RATE_PER_MIN = Number(process.env.SEARCH_RATE_PER_MIN) || 60;
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET') return next();
+  // 私有文件已按归属单独鉴权；后台接口另有 adminRequired，运营批量审核不该被读限流挡住
+  if (req.path.startsWith('/files/') || req.path.startsWith('/admin/')) return next();
+  const ip = clientIp(req);
+  const isSearch = Boolean(req.query && (req.query.searchKeyword || req.query.q));
+  const limit = isSearch
+    ? security.rateLimit('read-search:' + ip, SEARCH_RATE_PER_MIN, 60 * 1000)
+    : security.rateLimit('read:' + ip, READ_RATE_PER_MIN, 60 * 1000);
+  if (!limit.ok) {
+    res.setHeader('Retry-After', String(limit.retryAfter || 60));
+    return fail(res, 429, '请求过于频繁，请稍后再试');
+  }
+  next();
+});
 app.use(optionalAuth);
 
 // 基础安全响应头（不引入额外依赖；CSP 暂不启用，避免阻断 OCR 的 CDN 资源）
@@ -161,10 +183,12 @@ function normalizeBookStatus(status) {
   return status;
 }
 
-function bookSummary(book, { withSeller = true, sellerMap = null } = {}) {
+function bookSummary(book, { withSeller = true, sellerMap = null, withSellerId = false } = {}) {
   const summary = {
     id: book.id,
-    userId: book.sellerId,
+    // 卖家内部 ID 默认不下发：前台用不到，但拿到它就能顺着枚举某个人的全部在售，
+    // 校园里再结合学院年级基本能定位到具体是谁。后台排查时才显式打开。
+    ...(withSellerId ? { userId: book.sellerId } : {}),
     title: book.title,
     author: book.author || '',
     isbn: book.isbn || '',
@@ -1137,6 +1161,12 @@ app.post('/api/verification', authRequired, (req, res) => {
   const proofImage = String((req.body || {}).proofImage || '').trim();
   if (!proofImage) return fail(res, 400, '请先上传企业微信截图');
   if (req.user.verifyStatus === 'approved') return fail(res, 400, '你已通过身份认证，无需重复提交');
+  // 审核中反复提交会把人工队列刷爆（接口里不需要真的传图，一个循环就能灌几千条）
+  if (req.user.verifyStatus === 'pending') return fail(res, 400, '资料正在审核中，请勿重复提交');
+  const verifyLimit = security.rateLimit('verify:' + req.user.id, 2, 24 * 3600 * 1000);
+  if (!verifyLimit.ok) {
+    return fail(res, 429, '24 小时内最多提交 2 次认证，请明天再试');
+  }
   const record = {
     id: db.nextId('verification'), userId: req.user.id, proofImage,
     status: 'pending', reviewerId: '', reviewReason: '',
@@ -1187,11 +1217,22 @@ function sniffImageType(buf) {
 // 每日上传配额：不设上限时，一个账号就能把磁盘写满（每张 2MB，无总量控制）
 const UPLOAD_DAILY_LIMIT = Number(process.env.UPLOAD_DAILY_LIMIT) || 60;
 const uploadCounters = new Map(); // `${userId}:${YYYY-MM-DD}` → count
-function consumeUploadQuota(userId) {
+
+// 配额分级：书多的卖家（团队号、老板号）可以在用户记录上单独放大，
+// 不必为了一个账号把全站上限抬高 —— 上限一抬高，刷图的攻击面就跟着变大。
+function uploadLimitOf(user) {
+  const custom = Number(user && user.uploadQuotaDaily);
+  if (Number.isFinite(custom) && custom > 0) return custom;
+  return UPLOAD_DAILY_LIMIT;
+}
+
+function consumeUploadQuota(user) {
+  const userId = user.id;
+  const limit = uploadLimitOf(user);
   const day = new Date().toISOString().slice(0, 10);
   const key = `${userId}:${day}`;
   const used = uploadCounters.get(key) || 0;
-  if (used >= UPLOAD_DAILY_LIMIT) return false;
+  if (used >= limit) return false;
   uploadCounters.set(key, used + 1);
   // 跨天清理：只保留当天与昨天的桶，避免 Map 无限增长
   if (uploadCounters.size > 5000) {
@@ -1205,8 +1246,8 @@ app.post('/api/upload', authRequired, upload.single('file'), (req, res) => {
   if (!req.file) return fail(res, 400, '未接收到文件');
   const sniffed = sniffImageType(req.file.buffer);
   if (!sniffed) return fail(res, 400, '文件内容不是有效图片（仅支持 JPG/PNG/WebP）');
-  if (!consumeUploadQuota(req.user.id)) {
-    return fail(res, 429, `今日上传已达上限（${UPLOAD_DAILY_LIMIT} 张），请明天再试`);
+  if (!consumeUploadQuota(req.user)) {
+    return fail(res, 429, `今日上传已达上限（${uploadLimitOf(req.user)} 张），请明天再试`);
   }
   const type = String(req.body.type || 'public');
   const scope = type === 'proof' ? 'private' : 'public';
@@ -2079,7 +2120,7 @@ app.get('/api/admin/users/:id/books', adminRequired, (req, res) => {
   const sellerMap = buildSellerMap();
   const list = db.get('books')
     .filter(book => String(book.sellerId) === String(user.id))
-    .map(book => bookSummary(book, { sellerMap }))
+    .map(book => bookSummary(book, { sellerMap, withSellerId: true }))
     .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
   ok(res, { data: list, user: publicUser(user) });
 });
@@ -2253,6 +2294,25 @@ app.post('/api/admin/users/:userId/status', adminRequired, (req, res) => {
 });
 
 // 加入 / 移出黑名单：禁止同邮箱、同认证信息再次注册
+// 上传配额：默认全站 60 张/天，书多的卖家（团队号）单独放大，不必抬全站上限
+app.post('/api/admin/users/:userId/quota', adminRequired, (req, res) => {
+  const user = db.findById('users', req.params.userId);
+  if (!user) return fail(res, 404, '用户不存在');
+  const raw = (req.body || {}).uploadQuotaDaily;
+  const n = Number(raw);
+  if (raw === null || raw === '' || raw === undefined) {
+    user.uploadQuotaDaily = null;
+  } else if (!Number.isFinite(n) || n <= 0 || n > 5000) {
+    return fail(res, 400, '配额需在 1–5000 之间（留空表示恢复默认）');
+  } else {
+    user.uploadQuotaDaily = Math.floor(n);
+  }
+  user.updatedAt = now();
+  db.persist();
+  adminLog('user.quota.update', 'user', user.id, `uploadQuotaDaily=${user.uploadQuotaDaily}`, req.admin && req.admin.id);
+  ok(res, { message: '已更新上传配额', data: { uploadQuotaDaily: user.uploadQuotaDaily } });
+});
+
 app.post('/api/admin/users/:userId/blacklist', adminRequired, (req, res) => {
   const user = db.findById('users', req.params.userId);
   if (!user) return fail(res, 404, '用户不存在');
@@ -2708,7 +2768,7 @@ app.get('/api/admin/books', adminRequired, (req, res) => {
   const total = list.length;
   const start = (page - 1) * pageSize;
   ok(res, {
-    data: list.slice(start, start + pageSize).map(book => bookSummary(book, { sellerMap })),
+    data: list.slice(start, start + pageSize).map(book => bookSummary(book, { sellerMap, withSellerId: true })),
     total,
     pagination: { currentPage: page, pageSize, totalItems: total, totalPages: Math.ceil(total / pageSize), hasMore: start + pageSize < total },
   });

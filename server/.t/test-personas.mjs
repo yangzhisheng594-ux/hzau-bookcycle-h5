@@ -87,7 +87,7 @@ async function main() {
     env: {
       ...process.env, PORT: String(PORT), DATA_FILE, ADMIN_PASSWORD: 'persona-admin-pw',
       LOGIN_IP_LIMIT: '10000', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000',
-      EMAIL_GUARD_DISABLED: '1',
+      EMAIL_GUARD_DISABLED: '1', READ_RATE_PER_MIN: '1000000', SEARCH_RATE_PER_MIN: '1000000',
     },
     stdio: 'ignore',
   });

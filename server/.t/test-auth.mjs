@@ -48,7 +48,7 @@ async function main() {
       ...process.env, PORT: String(PORT), DATA_FILE, ADMIN_PASSWORD: 'auth-test-pw',
       MAIL_CONFIG_FILE, SKIP_MAIL_VERIFY: '1',
       // 本套用例只验证功能，不限流；限流与枚举防护由 test-login-security.mjs 专测
-      LOGIN_IP_LIMIT: '10000', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000', EMAIL_GUARD_DISABLED: '1'
+      LOGIN_IP_LIMIT: '10000', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000', EMAIL_GUARD_DISABLED: '1', READ_RATE_PER_MIN: '1000000', SEARCH_RATE_PER_MIN: '1000000'
     },
     stdio: 'ignore'
   });

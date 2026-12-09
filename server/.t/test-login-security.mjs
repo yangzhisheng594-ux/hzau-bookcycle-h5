@@ -60,7 +60,7 @@ async function main() {
       LOGIN_ACCOUNT_LIMIT: '10000',     // 账号频率放宽，避免干扰锁定用例
       LOGIN_DIVERSITY_ACCOUNTS: '2',    // 同 IP 命中第 3 个账号即要求人机校验
       // 注册验证码防护默认开启（要打人机校验 + 前置令牌），本套只测登录，这里关掉
-      EMAIL_GUARD_DISABLED: '1'
+      EMAIL_GUARD_DISABLED: '1', READ_RATE_PER_MIN: '1000000', SEARCH_RATE_PER_MIN: '1000000'
     },
     stdio: 'ignore'
   });
