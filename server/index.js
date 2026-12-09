@@ -143,8 +143,9 @@ function contactVisibleTo(owner, viewer) {
   if (!owner) return false;
   if (viewer && String(viewer.id) === String(owner.id)) return true;
   if (!viewer) return false;
-  // 旧三档显式设置过的值继续有效（向后兼容）；默认 order_only 走新四档
-  const legacy = owner.contactVisible;
+  // 旧三档只为从未设置过四档的历史数据兜底。用户在设置页显式选了四档之后，
+  // 残留的 contactVisible=public 必须失效，否则选「什么都不留」仍会被全站看到。
+  const legacy = CONTACT_MODES.includes(owner.contactMode) ? null : owner.contactVisible;
   if (legacy === 'private') return false;
   if (legacy === 'public') return true;
   const mode = effectiveContactMode(owner);
@@ -169,8 +170,8 @@ function contactBlock(owner, viewer) {
     return { visible: false, mode, reason: mode === 'none' ? '卖家确认出售后可见' : '确认交易后可见' };
   }
   const isSelf = Boolean(viewer && String(viewer.id) === String(owner.id));
-  // 旧 public 档仍下发原文，兼容已设置过的老账号
-  if (owner.contactVisible === 'public') {
+  // 仅未设置过四档的老账号沿用旧 public 原文；显式选了档位的按四档下发
+  if (owner.contactVisible === 'public' && !CONTACT_MODES.includes(owner.contactMode)) {
     return {
       visible: true, mode, isSelf,
       qq: owner.contactQq || '', wechat: owner.contactWechat || '', phone: owner.contactPhone || '',
@@ -191,13 +192,16 @@ function contactBlock(owner, viewer) {
   }
   // 卖家选了公开档，就是愿意让下单的人拿到这些信息 —— 别替用户藏。
   // 只有 none 档（什么都没留）才靠平台会话沟通。
+  // 搜索名按「姓名-专业-年级」填写；账号没单独存资料时从这里兜底拆出专业年级
+  const nameParts = String((owner && owner.wecomName) || '')
+    .split(/[-－—·]+/).map(s => s.trim()).filter(Boolean);
   const result = {
     visible: true, mode, isSelf,
     wecomName: (owner && owner.wecomName) || '',
     wecomId: (owner && owner.wecomId) || '',
     realName: (owner && owner.wecomName) || '',
-    major: (owner && owner.major) || '',
-    grade: (owner && owner.grade) || '',
+    major: (owner && owner.major) || (nameParts.length >= 3 ? nameParts[1] : ''),
+    grade: (owner && owner.grade) || (nameParts.length >= 3 ? nameParts[2] : ''),
     qq: '', wechat: '', phone: '',
     meetPoint: (owner && owner.defaultMeetPoint) || '',
     phoneRevealPending: false,
@@ -2003,6 +2007,8 @@ app.post('/api/users/contact-mode', authRequired, (req, res) => {
   const wecomId = String(body.wecomId || '').trim().slice(0, 40);
   if (mode === 'wecom' && !wecomName) return fail(res, 400, '请填写企业微信显示名（建议：姓名-专业-年级）');
   req.user.contactMode = mode;
+  // 旧三档的 public/private 会绕过四档判定，选了四档就把它重置为中性值
+  req.user.contactVisible = 'order_only';
   req.user.wecomName = wecomName;
   req.user.wecomId = wecomId;
   req.user.updatedAt = now();

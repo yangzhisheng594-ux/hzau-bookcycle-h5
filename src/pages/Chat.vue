@@ -13,6 +13,9 @@
         <text class="contact-value">{{ contact.wecomName }}</text>
         <button class="mini-btn" @click="copy(contact.wecomName)">复制</button>
       </view>
+      <view class="contact-line" v-if="contact.major || contact.grade">
+        <text class="contact-sub">{{ [contact.major, contact.grade].filter(Boolean).join(' · ') }}</text>
+      </view>
       <view class="contact-line" v-if="contact.wecomId">
         <text class="contact-sub">企业微信号：{{ contact.wecomId }}</text>
         <button class="mini-btn" @click="copy(contact.wecomId)">复制</button>

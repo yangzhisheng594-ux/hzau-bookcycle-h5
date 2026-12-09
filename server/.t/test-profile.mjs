@@ -274,6 +274,69 @@ async function main() {
     afterDelete.status === 404 || !afterContact || afterContact.visible === false,
     JSON.stringify({ status: afterDelete.status, contact: afterContact }));
 
+  /* ============ E. 四档联系方式（旧三档不得绕过） ============ */
+  console.log('== E. 四档联系方式 ==');
+  const eSeller = await makeApprovedUser(`pf-eseller${suffix}@hzau.edu.cn`, pwd, '四档卖家' + suffix, admin);
+  const eBuyer = await makeApprovedUser(`pf-ebuyer${suffix}@hzau.edu.cn`, pwd, '四档买家' + suffix, admin);
+  await req('PUT', '/api/users/me', { token: eSeller.token, body: FULL_PROFILE });
+  // 先留一个旧版「公开」值，再切到「什么都不留」：旧值必须失效
+  await req('PUT', '/api/users/me', { token: eSeller.token, body: { contactVisible: 'public' } });
+  await req('POST', '/api/users/contact-mode', { token: eSeller.token, body: { mode: 'none', wecomName: '', wecomId: '' } });
+  const ePub = await req('POST', '/api/books', {
+    token: eSeller.token,
+    body: { title: '四档联系方式测试教材', price: 9, condition: '八成新', imageUrls: ['/uploads/public/e-book.jpg'], major: '农学', grade: '大一' }
+  });
+  const eBookId = ePub.data && ePub.data.data && ePub.data.data.bookId;
+  ok('E0 四档测试书发布成功', Boolean(eBookId), JSON.stringify(ePub.data));
+
+  const eOut = await req('GET', `/api/books/${eBookId}`, { token: outsider.token });
+  ok('E1 旧 public 值不能绕过「什么都不留」档（无关用户不可见）',
+    eOut.data.data.sellerContact.visible === false, JSON.stringify(eOut.data.data.sellerContact));
+
+  await req('POST', '/api/users/contact-mode', {
+    token: eSeller.token,
+    body: { mode: 'wecom', wecomName: '张三-农学-大一', wecomId: 'hzau_zhangsan' }
+  });
+  const eBefore = await req('GET', `/api/books/${eBookId}`, { token: eBuyer.token });
+  ok('E2 企业微信实名档：无订单关系时买家拿不到联系方式',
+    eBefore.data.data.sellerContact.visible === false, JSON.stringify(eBefore.data.data.sellerContact));
+
+  const eOrder = await req('POST', '/api/orders', { token: eBuyer.token, body: { items: [{ bookId: eBookId }] } });
+  const eOrderId = eOrder.data && eOrder.data.data && (eOrder.data.data.orderIds || [])[0];
+  ok('E3 买家下单成功', Boolean(eOrderId), JSON.stringify(eOrder.data));
+
+  const eAfter = await req('GET', `/api/books/${eBookId}`, { token: eBuyer.token });
+  const ec = eAfter.data.data.sellerContact;
+  ok('E4 下单后直接给姓名/专业/年级/企业微信',
+    ec.visible === true && ec.realName === '张三-农学-大一' && ec.wecomId === 'hzau_zhangsan' &&
+    ec.major === '农学' && ec.grade === '大一', JSON.stringify(ec));
+
+  const eNotes = await req('GET', '/api/notifications/mine', { token: eSeller.token });
+  ok('E5 卖家收到「有人下单了」站内信',
+    ((eNotes.data && eNotes.data.data) || []).some(n => n.type === 'order_new'), JSON.stringify(eNotes.data));
+
+  await req('POST', '/api/users/contact-mode', {
+    token: eSeller.token,
+    body: { mode: 'wecom_name', wecomName: '张三-农学-大一', wecomId: 'hzau_zhangsan' }
+  });
+  const ecName = (await req('GET', `/api/books/${eBookId}`, { token: eBuyer.token })).data.data.sellerContact;
+  ok('E6 只留姓名档：不下发企业微信号',
+    ecName.visible === true && ecName.wecomId === '' && ecName.wecomName === '张三-农学-大一', JSON.stringify(ecName));
+
+  await req('POST', '/api/users/contact-mode', { token: eSeller.token, body: { mode: 'phone', wecomName: '', wecomId: '' } });
+  const ecPhone = (await req('GET', `/api/books/${eBookId}`, { token: eBuyer.token })).data.data.sellerContact;
+  ok('E7 手机号档：下单后给完整手机号',
+    ecPhone.visible === true && ecPhone.phone === FULL_PROFILE.contactPhone, JSON.stringify(ecPhone));
+
+  await req('POST', '/api/users/contact-mode', { token: eSeller.token, body: { mode: 'none', wecomName: '', wecomId: '' } });
+  const ecNone = (await req('GET', `/api/books/${eBookId}`, { token: eBuyer.token })).data.data.sellerContact;
+  ok('E8 什么都不留档：仅锁单时仍不可见', ecNone.visible === false, JSON.stringify(ecNone));
+
+  const eTrading = await req('POST', `/api/orders/${eOrderId}/trading`, { token: eSeller.token, body: {} });
+  ok('E9 卖家确认出售', eTrading.status === 200 && eTrading.data.success, JSON.stringify(eTrading.data));
+  const ecTrading = (await req('GET', `/api/books/${eBookId}`, { token: eBuyer.token })).data.data.sellerContact;
+  ok('E10 卖家确认后才放开平台沟通', ecTrading.visible === true, JSON.stringify(ecTrading));
+
   console.log(`\n结果：${pass} 项通过，${fail} 项失败`);
   child.kill();
   try { if (fs.existsSync(MAIL_CONFIG_FILE)) fs.rmSync(MAIL_CONFIG_FILE); } catch (e) { /* ignore */ }

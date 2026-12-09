@@ -160,9 +160,13 @@ const visibleContacts = computed(() => {
   const c = sellerContact.value;
   if (!c || !c.visible) return [];
   return [
-    { label: '微信号', value: c.wechat },
+    { label: '姓名 · 专业年级', value: c.wecomName || c.realName },
+    { label: '企业微信号', value: c.wecomId },
+    { label: '专业', value: c.major },
+    { label: '年级', value: c.grade },
+    { label: '手机号', value: c.phone },
     { label: 'QQ 号', value: c.qq },
-    { label: '手机号', value: c.phone }
+    { label: '微信号', value: c.wechat }
   ].filter(item => item.value);
 });
 
