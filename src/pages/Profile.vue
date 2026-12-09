@@ -23,7 +23,7 @@
     </view>
 
     <!-- ========== 入口一：个人资料（明细都在里面，本页只放入口） ========== -->
-    <view class="entry-list" v-if="isLoggedIn">
+    <view class="entry-list">
       <view class="entry-row" @click="navigateToEditProfile">
         <view class="entry-main">
           <text class="entry-title">个人资料</text>
@@ -33,8 +33,11 @@
       </view>
     </view>
 
+    <view class="guest-hint" v-if="!isLoggedIn"
+          @click="handleLoginTap">登录后可查看我的发布、订单与认证状态</view>
+
     <!-- ========== 我的订单：三个状态宫格，售出订单收进标题右侧 ========== -->
-    <view class="order-section" v-if="isLoggedIn">
+    <view class="order-section">
       <view class="section-header">
         <text class="section-title" @click="navigateToOrderList('all')">我的订单</text>
         <view class="view-all-orders" @click="navigateToSoldOrders"><text>售出订单</text></view>
@@ -47,7 +50,7 @@
     </view>
 
     <!-- ========== 入口二：设置（账号安全 / 隐私 / 分享 / 退出 / 注销 都在里面） ========== -->
-    <view class="entry-list" v-if="isLoggedIn">
+    <view class="entry-list">
       <view class="entry-row" @click="navigateToSettings">
         <view class="entry-main">
           <text class="entry-title">设置</text>
@@ -182,9 +185,16 @@ function handleLoginTap() {
   wx.navigateTo({ url: '/pages/auth/auth' });
 }
 
-function navigateToEditProfile() { wx.navigateTo({ url: '/pages/editProfile/editProfile' }); }
-function navigateToSettings() { wx.navigateTo({ url: '/pages/settings/settings' }); }
+function navigateToEditProfile() {
+  if (!isLoggedIn.value) { handleLoginTap(); return; }
+  wx.navigateTo({ url: '/pages/editProfile/editProfile' });
+}
+function navigateToSettings() {
+  if (!isLoggedIn.value) { handleLoginTap(); return; }
+  wx.navigateTo({ url: '/pages/settings/settings' });
+}
 function navigateToOrderList(status) {
+  if (!isLoggedIn.value) { handleLoginTap(); return; }
   wx.navigateTo({ url: `/pages/orderList/orderList?status=${status || 'all'}` });
 }
 
@@ -267,4 +277,6 @@ async function copyText(text) {
 .verify-banner-title { color: #166a3f; font-size: calc(26 * var(--rpx)); font-weight: 750; }
 .verify-banner-sub { margin-top: calc(6 * var(--rpx)); color: #8d98a8; font-size: calc(20 * var(--rpx)); }
 .verify-banner-arrow { margin-left: calc(14 * var(--rpx)); color: #b07f16; font-size: calc(24 * var(--rpx)); font-weight: 700; white-space: nowrap; }
+
+.guest-hint { margin: calc(24 * var(--rpx)) calc(24 * var(--rpx)) 0; padding: calc(20 * var(--rpx)) calc(24 * var(--rpx)); border: calc(1 * var(--rpx)) solid #e4ece6; border-radius: calc(16 * var(--rpx)); background: #f4f8f4; color: #5f7a6b; font-size: calc(23 * var(--rpx)); text-align: center; }
 </style>

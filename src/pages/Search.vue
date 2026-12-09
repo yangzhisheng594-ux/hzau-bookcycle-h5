@@ -16,6 +16,14 @@
     />
     <view class="section-hint" v-if="lookupState === 'success'">同款在售</view>
 
+    <view class="search-guide" v-if="showGuide">
+      <view class="guide-title">按书名、作者、课程编号或 ISBN 搜索</view>
+      <view class="guide-sub">教材封底有条形码，输入 13 位 ISBN 能直接定位到具体版本</view>
+      <view class="guide-tags">
+        <view class="guide-tag" v-for="t in hotKeywords" :key="t" @click="useHot(t)">{{ t }}</view>
+      </view>
+    </view>
+
     <view class="result-count" v-if="hasSearched && !isLoading">为你找到 {{ total }} 本相关书籍</view>
     <view class="book-list" v-if="books.length">
       <view class="book-card" v-for="item in books" :key="item.id" @click="openDetail(item.id)">
@@ -32,17 +40,24 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRoute } from 'vue-router';
 import * as wx from '../services/wx';
 import BookLookupCard from '../components/BookLookupCard.vue';
 
 const route = useRoute();
+
+function useHot(word) {
+  keyword.value = word;
+  search();
+}
 const keyword = ref('');
 const books = ref([]);
 const page = ref(1);
 const pageSize = 12;
 const total = ref(0);
+const hotKeywords = ['微生物学', '动物遗传学', '分析化学', '有机化学', '9787040184617'];
+const showGuide = computed(() => !hasSearched.value && !isLoading.value && !books.value.length && lookupState.value === 'idle');
 const hasMore = ref(false);
 const hasSearched = ref(false);
 const isLoading = ref(false);
@@ -193,4 +208,11 @@ function openDetail(id) { wx.navigateTo({ url: `/pages/bookDetail/bookDetail?id=
 .status, .footer { padding: calc(72 * var(--rpx)) 0; color: #9daaa1; font-size: calc(26 * var(--rpx)); text-align: center; }
 .retry, .footer { color: #b07f16; cursor: pointer; }
 .footer { padding: calc(26 * var(--rpx)) 0; }
+
+/* 初始引导 */
+.search-guide { margin: calc(28 * var(--rpx)) calc(24 * var(--rpx)) 0; padding: calc(28 * var(--rpx)) calc(24 * var(--rpx)); border: calc(1 * var(--rpx)) solid #e6ece7; border-radius: calc(18 * var(--rpx)); background: #fff; }
+.guide-title { color: #1f3b2e; font-size: calc(26 * var(--rpx)); font-weight: 700; }
+.guide-sub { margin-top: calc(10 * var(--rpx)); color: #7d8f83; font-size: calc(22 * var(--rpx)); line-height: 1.6; }
+.guide-tags { display: flex; flex-wrap: wrap; margin-top: calc(20 * var(--rpx)); }
+.guide-tag { margin: 0 calc(12 * var(--rpx)) calc(12 * var(--rpx)) 0; padding: calc(10 * var(--rpx)) calc(22 * var(--rpx)); border: calc(1 * var(--rpx)) solid #e2ebe5; border-radius: calc(999 * var(--rpx)); background: #f7faf7; color: #4a6355; font-size: calc(22 * var(--rpx)); }
 </style>
