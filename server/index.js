@@ -1209,6 +1209,20 @@ app.get('/api/banners', (_req, res) => {
 
 /* ================= 书籍 ================= */
 
+const BOOK_SEARCH_FIELDS = ['title', 'author', 'isbn', 'courseCode', 'major', 'grade', 'description'];
+
+// 搜索走小写拼接串：全表 8000 条 × 7 字段每次重新 lowercase 是列表搜索的主要开销。
+// 缓存挂在 WeakMap 上并带 updatedAt 版本，书被编辑后自动失效。
+const searchTextCache = new WeakMap();
+function searchTextOf(book) {
+  const version = book.updatedAt || book.createdAt || '';
+  const cached = searchTextCache.get(book);
+  if (cached && cached.version === version) return cached.text;
+  const text = BOOK_SEARCH_FIELDS.map(f => String(book[f] || '')).join('\u0001').toLowerCase();
+  searchTextCache.set(book, { version, text });
+  return text;
+}
+
 function visibleBooks(query, viewer) {
   let books = db.get('books').filter(book => normalizeBookStatus(book.status) !== 'removed');
   const includeAll = query.includeStatus === 'all';
@@ -1225,8 +1239,7 @@ function visibleBooks(query, viewer) {
   }
   const keyword = String(query.searchKeyword || '').trim().toLowerCase();
   if (keyword) {
-    books = books.filter(book => [book.title, book.author, book.isbn, book.courseCode, book.major, book.grade, book.description]
-      .some(value => String(value || '').toLowerCase().includes(keyword)));
+    books = books.filter(book => searchTextOf(book).includes(keyword));
   }
   if (Number(query.categoryId)) books = books.filter(book => book.categoryId === Number(query.categoryId));
   if (query.courseCode) books = books.filter(book => book.courseCode === query.courseCode);
@@ -1244,7 +1257,32 @@ function visibleBooks(query, viewer) {
   return books;
 }
 
+/* ================= 高频写合并：浏览量 =================
+ * 详情页每看一次 views+1。若每次都 persist()，就要全量重写整库（8000+ 条），
+ * 并发下写锁排队会把详情页拖到秒级。这里改成内存累加 + 5 秒合并落盘，
+ * 代价是进程被强杀时最多丢 5 秒浏览计数（非交易数据，可接受）。
+ */
+let viewsFlushTimer = null;
+function bumpBookViews(book) {
+  book.views = Number(book.views || 0) + 1;
+  if (viewsFlushTimer) return;
+  viewsFlushTimer = setTimeout(() => {
+    viewsFlushTimer = null;
+    try { db.persist(); } catch (e) { console.error('[views flush]', e.message); }
+  }, 5000);
+  if (typeof viewsFlushTimer.unref === 'function') viewsFlushTimer.unref();
+}
+
+// 首页聚合结果缓存：全表 8000 条排序一次约 400ms，15 秒内复用。
+let homepageCache = null;
+let homepageCacheAt = 0;
+const HOMEPAGE_TTL = 15000;
+function invalidateHomepageCache() { homepageCache = null; homepageCacheAt = 0; }
+
 app.get('/api/books/homepage', (req, res) => {
+  if (homepageCache && Date.now() - homepageCacheAt < HOMEPAGE_TTL) {
+    return ok(res, { data: homepageCache });
+  }
   const books = db.get('books').filter(book => normalizeBookStatus(book.status) === 'available');
   const bestsellers = books.slice().sort((a, b) => b.views - a.views).slice(0, 3);
   const bestsellerIds = new Set(bestsellers.map(book => book.id));
@@ -1253,14 +1291,21 @@ app.get('/api/books/homepage', (req, res) => {
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, 8);
   const sellerMap = buildSellerMap();
-  ok(res, { data: { bestsellers: bestsellers.map(b => bookSummary(b, { sellerMap })), recentReleases: recentReleases.map(b => bookSummary(b, { sellerMap })) } });
+  const data = {
+    bestsellers: bestsellers.map(b => bookSummary(b, { sellerMap })),
+    recentReleases: recentReleases.map(b => bookSummary(b, { sellerMap })),
+  };
+  homepageCache = data;
+  homepageCacheAt = Date.now();
+  ok(res, { data });
 });
 
 app.get('/api/books', (req, res) => {
   const sellerMap = buildSellerMap();
-  const list = visibleBooks(req.query, req.user).map(book => bookSummary(book, { sellerMap }));
-  const page = paginate(list, req.query.page, req.query.pageSize);
-  ok(res, { data: page.data, pagination: page.pagination });
+  const matched = visibleBooks(req.query, req.user);
+  // 先切页再构造 summary：否则每来一个列表请求都要把 8000 条全量对象化一遍
+  const page = paginate(matched, req.query.page, req.query.pageSize);
+  ok(res, { data: page.data.map(book => bookSummary(book, { sellerMap })), pagination: page.pagination });
 });
 
 app.get('/api/books/mine', authRequired, (req, res) => {
@@ -1395,8 +1440,7 @@ app.get('/api/books/lookup', async (req, res) => {
 app.get('/api/books/:id', (req, res) => {
   const book = db.findById('books', req.params.id);
   if (!book || normalizeBookStatus(book.status) === 'removed') return fail(res, 404, '书籍不存在或已下架');
-  book.views = Number(book.views || 0) + 1;
-  db.persist();
+  bumpBookViews(book);
   // 卖家联系方式按卖家自己设定的可见范围下发（默认「仅交易对方可见」）
   const seller = db.findById('users', book.sellerId);
   ok(res, {
@@ -1436,6 +1480,12 @@ app.post('/api/books', approvedRequired, (req, res) => {
   if (!(price >= 0) || price > 100000) return fail(res, 400, '请填写合理售价');
   const bookIdToEdit = Number(form.bookIdToEdit);
   const existing = bookIdToEdit ? db.get('books').find(item => item.id === bookIdToEdit && item.sellerId === req.user.id) : null;
+  // 带了 bookIdToEdit 却不是自己的书：必须报错。以前会静默走「新建」分支，
+  // 用户以为在编辑，实际多发了一本书，列表里还会出现两本同名。
+  if (bookIdToEdit && !existing) {
+    const other = db.findById('books', bookIdToEdit);
+    return fail(res, other ? 403 : 404, other ? '无权编辑他人发布的书籍' : '待编辑的书籍不存在');
+  }
   if (existing && !['available'].includes(normalizeBookStatus(existing.status))) {
     return fail(res, 400, '该书籍正在交易或已售出，不能编辑');
   }
@@ -1465,6 +1515,7 @@ app.post('/api/books', approvedRequired, (req, res) => {
   if (existing) {
     Object.assign(existing, fields);
     db.persist();
+    invalidateHomepageCache();
     return ok(res, { message: '修改成功', data: { bookId: existing.id } });
   }
   const book = {
@@ -1472,6 +1523,7 @@ app.post('/api/books', approvedRequired, (req, res) => {
     status: 'available', views: 0, createdAt: now()
   };
   db.insert('books', book);
+  invalidateHomepageCache();
   ok(res, { message: '发布成功', data: { bookId: book.id } });
 });
 
@@ -1481,6 +1533,7 @@ app.post('/api/books/:id/remove', authRequired, (req, res) => {
   if (!book || book.sellerId !== req.user.id) return fail(res, 404, '书籍不存在或无权操作');
   if (['locked', 'trading'].includes(normalizeBookStatus(book.status))) return fail(res, 400, '书籍正在交易中，请先处理订单');
   book.status = 'removed';
+  invalidateHomepageCache();
   book.updatedAt = now();
   db.persist();
   ok(res, { message: '已下架' });
@@ -1550,7 +1603,9 @@ function lockBookForOrder(book, buyer) {
     createdAt: now(), lockedAt: now()
   };
   db.get('orders').unshift(order);
-  db.persist();
+  // 只落盘这一单涉及的两张表：订单是新增、书籍是状态变更
+  db.persist(['orders', 'books']);
+  invalidateHomepageCache();
   return { ok: true, order };
 }
 
