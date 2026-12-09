@@ -3,20 +3,26 @@ dist/
 *.local
 .DS_Store
 
-# 运行期数据（真实用户资料，绝不入库）
+# ---- 运行期数据（真实用户资料，绝不入库） ----
 server/data/
 server/uploads/
+# 数据目录的临时快照 / 备份（同样含真实用户资料）
+server/data.fresh-*/
+server/data.broken-*/
 
-# 凭据 / 密钥（绝不入库）
+# ---- 凭据 / 密钥（绝不入库） ----
+# server/mail-config.json 里是 SMTP 授权码（不可再生的凭据）
 server/mail-config.json
 server/mail-outbox.log
+# server/site-config.json 里是管理员口令与运营联系方式（模板见 site-config.example.json）
 server/site-config.json
+# 首次启动随机生成、落盘到数据目录的密钥（若数据目录在包内则一并排除）
 server/data/jwt-secret.key
 server/data/admin-password.key
 .env
 .env.*
 !_example.env
 
-# 部署期临时产物
+# ---- 部署期临时产物 ----
 _runtime-at-deploy/
 *.log

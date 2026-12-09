@@ -50,7 +50,18 @@
         <input class="input" :type="regShowPw2 ? 'text' : 'password'" v-model="regForm.confirmPassword" placeholder="确认密码" autocomplete="new-password" @keyup.enter="doRegister" />
         <text class="eye" @click="regShowPw2 = !regShowPw2">{{ regShowPw2 ? '👁' : '👁️‍🗨️' }}</text>
       </view>
-      <button class="primary-btn" :disabled="submitting" @click="doRegister">{{ submitting ? '注册中…' : '注册并登录' }}</button>
+
+      <!-- 人机验证：优先 hCaptcha；组件被网络拦掉时降级为一道算术题 -->
+      <view class="captcha-block" v-if="captcha.required">
+        <view v-if="captcha.provider === 'hcaptcha'" ref="captchaEl" class="hc-slot"></view>
+        <view class="captcha-tip" v-if="hcError">{{ hcError }}</view>
+        <view class="input-wrap" v-if="builtinChallenge">
+          <input class="input" v-model="builtinAnswer" :placeholder="'人机校验：' + builtinChallenge.question" @keyup.enter="doRegister" />
+        </view>
+        <view class="captcha-tip" v-if="builtinChallenge">为防止脚本批量注册，请先完成上面这道题</view>
+      </view>
+
+      <button class="primary-btn" :disabled="submitting" @click="doRegister">{{ submitting ? '处理中…' : '注册并登录' }}</button>
       <view class="link-row"><text class="link" @click="switchTab('login')">已有账号？去登录 ›</text></view>
     </view>
 
@@ -94,7 +105,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, nextTick, onMounted } from 'vue';
 import * as wx from '../services/wx';
 import { globalData } from '../store';
 import { setToken, setRefreshToken } from '../services/server';
@@ -122,7 +133,136 @@ const loginForm = ref({ email: '', password: '' });
 const regForm = ref({ email: '', nickName: '', password: '', confirmPassword: '' });
 const resetEmail = ref('');
 
+// —— 注册验证码防护：前置令牌 + 人机校验 ——
+// 服务端要求「先打开注册页拿到令牌 → 完成人机验证 → 才发验证码」，
+// 所以注册实际是两次请求：requestEmailCode 换码 + register 带凭证建号。
+const registerToken = ref('');
+const captcha = ref({ required: true, provider: 'builtin', siteKey: '', fallback: true });
+const captchaEl = ref(null);
+const hcWidget = ref(null);
+const hcError = ref('');
+const builtinChallenge = ref(null);
+const builtinAnswer = ref('');
+let hcElRendered = null;
+let hcScriptPromise = null;
+
 const pageTitle = computed(() => ({ login: '登录', register: '注册账号', reset: '找回密码' }[tab.value]));
+
+async function ensureRegisterToken(force = false) {
+  if (registerToken.value && !force) return registerToken.value;
+  const r = await wx.cloud.callFunction({ name: 'getRegisterToken' });
+  const res = (r && r.result) || {};
+  if (!res.success) return '';
+  registerToken.value = res.registerToken || '';
+  if (res.captcha) captcha.value = res.captcha;
+  return registerToken.value;
+}
+
+function loadHcaptchaScript() {
+  if (window.hcaptcha) return Promise.resolve();
+  if (hcScriptPromise) return hcScriptPromise;
+  hcScriptPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://js.hcaptcha.com/1/api.js?render=explicit&hl=zh';
+    s.async = true;
+    s.defer = true;
+    s.onload = () => resolve();
+    s.onerror = () => { hcScriptPromise = null; reject(new Error('hcaptcha load failed')); };
+    document.head.appendChild(s);
+  });
+  return hcScriptPromise;
+}
+
+async function mountHcaptcha() {
+  if (captcha.value.provider !== 'hcaptcha' || !captcha.value.siteKey) return;
+  const el = captchaEl.value;
+  if (!el || hcElRendered === el) return;
+  try {
+    await loadHcaptchaScript();
+    if (!window.hcaptcha) throw new Error('hcaptcha unavailable');
+    hcWidget.value = window.hcaptcha.render(el, {
+      sitekey: captcha.value.siteKey,
+      theme: 'light',
+      callback: () => { hcError.value = ''; }
+    });
+    hcElRendered = el;
+    hcError.value = '';
+  } catch (e) {
+    hcWidget.value = null;
+    hcError.value = captcha.value.fallback
+      ? '人机验证组件未加载，已切换为下方算术校验'
+      : '人机验证组件加载失败，请检查网络后刷新页面';
+  }
+}
+
+function resetCaptcha() {
+  builtinChallenge.value = null;
+  builtinAnswer.value = '';
+  if (window.hcaptcha && hcWidget.value !== null) {
+    try { window.hcaptcha.reset(hcWidget.value); } catch (_) { /* 组件未就绪忽略 */ }
+  }
+}
+
+async function fetchBuiltinChallenge() {
+  const r = await wx.cloud.callFunction({ name: 'getEmailCodeChallenge' });
+  const res = (r && r.result) || {};
+  if (res.success) {
+    builtinChallenge.value = { challengeId: res.challengeId, question: res.question };
+    builtinAnswer.value = '';
+  }
+}
+
+function builtinPayload() {
+  if (!builtinChallenge.value) return null;
+  if (!String(builtinAnswer.value).trim()) return null;
+  return {
+    challengeId: builtinChallenge.value.challengeId,
+    challengeAnswer: Number(builtinAnswer.value)
+  };
+}
+
+// 返回 null 表示「还差一步」，error 已写好提示
+async function collectCaptcha() {
+  if (!captcha.value.required) return {};
+  if (captcha.value.provider === 'hcaptcha') {
+    const token = (window.hcaptcha && hcWidget.value !== null)
+      ? window.hcaptcha.getResponse(hcWidget.value)
+      : '';
+    if (token) return { captchaToken: token };
+    const widgetUsable = window.hcaptcha && hcWidget.value !== null;
+    if (widgetUsable) {
+      error.value = '请先勾选上方「我不是机器人」';
+      return null;
+    }
+    if (!captcha.value.fallback) {
+      error.value = '人机验证组件加载失败，请刷新页面后重试';
+      return null;
+    }
+  }
+  if (!builtinChallenge.value) {
+    await fetchBuiltinChallenge();
+    error.value = '请完成上方的人机校验，再点一次注册';
+    return null;
+  }
+  const payload = builtinPayload();
+  if (!payload) { error.value = '请填写人机校验答案'; return null; }
+  return payload;
+}
+
+async function bootstrapRegister() {
+  try {
+    const token = await ensureRegisterToken();
+    if (!token) { error.value = '注册页初始化失败，请检查网络后重试'; return; }
+    await nextTick();
+    await mountHcaptcha();
+    // 算术兜底模式：进页面就把题目摆出来，让学生一次点完，不用点两次
+    if (captcha.value.provider === 'builtin' && !builtinChallenge.value) await fetchBuiltinChallenge();
+  } catch (e) {
+    error.value = '注册页初始化失败，请检查网络后重试';
+  }
+}
+
+onMounted(() => { if (tab.value === 'register') bootstrapRegister(); });
 
 function switchTab(t) {
   tab.value = t;
@@ -130,6 +270,11 @@ function switchTab(t) {
   resultType.value = '';
   resultLink.value = '';
   resultCode.value = '';
+  if (t === 'register') {
+    // 注册页可能被销毁重建，hCaptcha 需要重新挂载
+    hcElRendered = null;
+    bootstrapRegister();
+  }
 }
 
 function goBack() {
@@ -213,18 +358,72 @@ async function doRegister() {
   const pwMsg = passwordStrength(password);
   if (pwMsg) { error.value = pwMsg; return; }
   if (password !== confirmPassword) { error.value = '两次输入的密码不一致'; return; }
+
   submitting.value = true;
-  wx.showLoading({ title: '注册中…', mask: true });
   try {
-    const res = await wx.cloud.callFunction({ name: 'register', data: { email: email.trim(), nickName: nickName.trim(), password, confirmPassword } });
+    const device = { email: email.trim(), nickName: nickName.trim(), password, confirmPassword };
+
+    // 防护未启用（本地开发）：沿用一次性注册
+    if (!captcha.value.required) {
+      wx.showLoading({ title: '注册中…', mask: true });
+      const res = await wx.cloud.callFunction({ name: 'register', data: device });
+      wx.hideLoading();
+      if (!res.result || !res.result.success) { error.value = (res.result && res.result.message) || '注册失败，请稍后重试'; return; }
+      const okReg = await applySession(res, '注册成功');
+      if (okReg) {
+        resultType.value = 'verify-email';
+        smtpMode.value = res.result.devEmailCode ? 'dev' : 'smtp';
+        resultCode.value = res.result.devEmailCode || '';
+        resultLink.value = res.result.devVerifyLink || '';
+      }
+      return;
+    }
+
+    const token = await ensureRegisterToken();
+    if (!token) { error.value = '注册页初始化失败，请刷新后重试'; return; }
+    const captchaPayload = await collectCaptcha();
+    if (!captchaPayload) return;
+
+    // 第一步：人机校验通过后才允许发码
+    wx.showLoading({ title: '发送验证码…', mask: true });
+    const codeRes = await wx.cloud.callFunction({
+      name: 'requestEmailCode',
+      data: { email: device.email, registerToken: token, ...captchaPayload }
+    });
+    const codeData = (codeRes && codeRes.result) || {};
+    if (!codeData.success) {
+      wx.hideLoading();
+      resetCaptcha();
+      // 人机校验题目是一次性的，失败后立刻换一张，省得用户再点一次
+      if (captcha.value.provider === 'builtin') await fetchBuiltinChallenge();
+      if (String(codeData.code || '').startsWith('REGISTER_TOKEN')) {
+        registerToken.value = '';
+        await ensureRegisterToken(true);
+        error.value = '页面已过期，请重新完成人机验证后再点一次注册';
+        return;
+      }
+      error.value = codeData.message || '验证码发送失败，请稍后重试';
+      if (String(codeData.code || '').startsWith('CAPTCHA') || String(codeData.code || '').startsWith('CHALLENGE')) {
+        registerToken.value = '';
+        await ensureRegisterToken(true);
+      }
+      return;
+    }
+
+    // 第二步：带发码凭证建号（服务端只认这张凭证，裸 POST 发不出信）
+    wx.showLoading({ title: '注册中…', mask: true });
+    const res = await wx.cloud.callFunction({
+      name: 'register',
+      data: { ...device, codeGrant: codeData.codeGrant }
+    });
     wx.hideLoading();
     if (!res.result || !res.result.success) { error.value = (res.result && res.result.message) || '注册失败，请稍后重试'; return; }
-    const ok = await applySession(res, '注册成功');
-    if (ok) {
-      // 内联显示验证引导，不再用容易卡住的弹窗
+    const okReg = await applySession(res, '注册成功');
+    if (okReg) {
+      const devCode = codeData.devEmailCode || res.result.devEmailCode || '';
       resultType.value = 'verify-email';
-      smtpMode.value = (res.result.devEmailCode ? 'dev' : 'smtp');
-      resultCode.value = res.result.devEmailCode || '';
+      smtpMode.value = devCode ? 'dev' : 'smtp';
+      resultCode.value = devCode;
       resultLink.value = res.result.devVerifyLink || '';
     }
   } catch (e) {
@@ -300,6 +499,9 @@ async function copyLink(link) {
 .input-wrap { position: relative; }
 .input-wrap .input { padding-right: calc(76 * var(--rpx)); }
 .challenge-tip { margin-top: calc(12 * var(--rpx)); color: #b3760f; font-size: calc(21 * var(--rpx)); line-height: 1.6; }
+.captcha-block { margin-bottom: calc(18 * var(--rpx)); }
+.hc-slot { display: flex; align-items: center; justify-content: center; min-height: calc(78 * var(--rpx)); }
+.captcha-tip { margin: calc(-6 * var(--rpx)) 0 calc(14 * var(--rpx)); color: #8a7a5a; font-size: calc(21 * var(--rpx)); line-height: 1.6; }
 .eye { position: absolute; right: calc(18 * var(--rpx)); top: calc(22 * var(--rpx)); font-size: calc(30 * var(--rpx)); line-height: 1; cursor: pointer; user-select: none; }
 .primary-btn { display: flex; align-items: center; justify-content: center; width: 100%; height: calc(88 * var(--rpx)); border: 0; border-radius: calc(18 * var(--rpx)); background: #166a3f; color: #fff; font-size: calc(29 * var(--rpx)); font-weight: 700; cursor: pointer; }
 .primary-btn[disabled] { background: #c7cdd5; }
