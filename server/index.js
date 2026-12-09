@@ -2609,12 +2609,26 @@ app.post('/api/notifications/read', authRequired, (req, res) => {
 });
 
 // 商品列表：支持状态筛选 + 关键词搜索 + 按卖家过滤
+// 后台商品列表按创建时间倒序。每次请求都对 8000+ 条全量排序约 70ms，
+// 而排序结果只在书籍增删时变化（编辑不改 createdAt），缓存一份即可。
+let adminBookSortCache = null;
+function sortedBooksForAdmin() {
+  const all = db.get('books');
+  const head = all[0] ? all[0].id : 0;
+  const tail = all[all.length - 1] ? all[all.length - 1].id : 0;
+  const fp = `${all.length}:${head}:${tail}`;
+  if (adminBookSortCache && adminBookSortCache.fp === fp) return adminBookSortCache.list;
+  const list = all.slice().sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  adminBookSortCache = { fp, list };
+  return list;
+}
+
 app.get('/api/admin/books', adminRequired, (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
   const status = String(req.query.status || 'all');
   const sellerId = req.query.sellerId ? String(req.query.sellerId) : '';
   const sellerMap = buildSellerMap();
-  let list = db.get('books').slice();
+  let list = sortedBooksForAdmin();
   if (sellerId) list = list.filter(book => String(book.sellerId) === sellerId);
   if (status !== 'all') {
     list = status === 'trading'
@@ -2622,11 +2636,18 @@ app.get('/api/admin/books', adminRequired, (req, res) => {
       : list.filter(book => normalizeBookStatus(book.status) === status);
   }
   if (q) {
-    list = list.filter(book => [book.title, book.author, book.isbn, book.sellerId]
-      .some(value => String(value || '').toLowerCase().includes(q)));
+    list = list.filter(book => searchTextOf(book).includes(q) || String(book.sellerId).includes(q));
   }
-  list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-  ok(res, { data: list.map(book => bookSummary(book, { sellerMap })), total: db.get('books').length });
+  // 分页：库里 8000+ 本，全量返回是 5.3MB，后台表格直接卡死
+  const page = Math.max(Number(req.query.page) || 1, 1);
+  const pageSize = Math.min(Math.max(Number(req.query.pageSize) || 30, 1), 200);
+  const total = list.length;
+  const start = (page - 1) * pageSize;
+  ok(res, {
+    data: list.slice(start, start + pageSize).map(book => bookSummary(book, { sellerMap })),
+    total,
+    pagination: { currentPage: page, pageSize, totalItems: total, totalPages: Math.ceil(total / pageSize), hasMore: start + pageSize < total },
+  });
 });
 
 app.post('/api/admin/books/:id/status', adminRequired, (req, res) => {

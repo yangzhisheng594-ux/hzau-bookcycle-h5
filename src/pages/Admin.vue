@@ -274,14 +274,80 @@
         </view>
       </view>
 
+      <!-- ========== 注册验证码防护 ========== -->
+      <view v-if="activeTab === 'guard'">
+        <view class="mail-status" :class="guardStats.captcha && guardStats.captcha.provider === 'hcaptcha' ? 'ms-ok' : 'ms-bad'">
+          <text class="ms-title">{{ guardStats.enabled ? '注册验证码防护已开启' : '防护未开启（仅本地测试允许）' }}</text>
+          <text class="ms-desc" v-if="guardStats.captcha && guardStats.captcha.provider === 'hcaptcha'">人机校验：hCaptcha 已配置，注册时必须先完成人机验证，服务端才会发出验证码。</text>
+          <text class="ms-desc" v-else>人机校验：尚未配置 hCaptcha，当前用服务端算术题兜底（挡得住手写脚本，挡不住会做题的机器人），建议填好下方密钥。</text>
+          <text class="ms-meta">域名黑名单 {{ (guardStats.domains && guardStats.domains.blocked) || 0 }} 个 · 单 IP {{ (guardStats.limits && guardStats.limits.ipPerMinute) || 0 }} 次/分钟、{{ (guardStats.limits && guardStats.limits.ipPerDay) || 0 }} 次/天 · 单邮箱 {{ (guardStats.limits && guardStats.limits.emailPerDay) || 0 }} 次/天</text>
+        </view>
+
+        <view class="login-summary">
+          <view class="ls-item"><text class="ls-num">{{ (guardStats.today && guardStats.today.total) || 0 }}</text><text class="ls-label">今日请求</text></view>
+          <view class="ls-item"><text class="ls-num ok">{{ (guardStats.today && guardStats.today.sent) || 0 }}</text><text class="ls-label">已发码</text></view>
+          <view class="ls-item"><text class="ls-num bad">{{ (guardStats.today && guardStats.today.blocked) || 0 }}</text><text class="ls-label">被拦截</text></view>
+          <view class="ls-item"><text class="ls-num warn">{{ (guardStats.today && guardStats.today.flagged) || 0 }}</text><text class="ls-label">标记异常</text></view>
+        </view>
+
+        <view class="section-mini">
+          <view class="sec-title">阈值与 hCaptcha</view>
+          <view class="form-row">
+            <text class="form-label">单 IP / 分钟</text>
+            <input class="form-input" type="number" v-model="guardForm.ipPerMinute" />
+          </view>
+          <view class="form-row">
+            <text class="form-label">单 IP / 天</text>
+            <input class="form-input" type="number" v-model="guardForm.ipPerDay" />
+          </view>
+          <view class="form-row">
+            <text class="form-label">单邮箱 / 天</text>
+            <input class="form-input" type="number" v-model="guardForm.emailPerDay" />
+          </view>
+          <view class="form-row">
+            <text class="form-label">Site Key</text>
+            <input class="form-input" v-model="guardForm.hcaptchaSiteKey" placeholder="hCaptcha 站点密钥（公开可见）" />
+          </view>
+          <view class="form-row">
+            <text class="form-label">Secret</text>
+            <input class="form-input" type="password" v-model="guardForm.hcaptchaSecret" :placeholder="guardStats.captcha && guardStats.captcha.provider === 'hcaptcha' ? '已保存，留空表示不修改' : 'hCaptcha 私钥（仅服务端使用）'" />
+          </view>
+          <view class="ver-actions">
+            <button class="btn-approve" :disabled="guardSaving" @click="saveGuardSettings">{{ guardSaving ? '保存中…' : '保存配置' }}</button>
+          </view>
+          <view class="login-hint">在 hcaptcha.com 注册站点即可拿到 Site Key / Secret。<text class="hl">两者都填</text>才会真正切到 hCaptcha；只填一个仍走算术题，不会假装生效。保存后立即生效，无需重启。</view>
+        </view>
+
+        <view class="section-mini">
+          <view class="sec-title">请求日志</view>
+          <view class="toolbar">
+            <text class="filter-chip" :class="{ active: guardOnlyFlagged }" @click="toggleGuardFlagged">{{ guardOnlyFlagged ? '正在看：被标记' : '只看被标记' }}</text>
+            <button class="btn-plain small" @click="clearGuardLogs(7)">只留最近 7 天</button>
+            <button class="btn-plain small" @click="clearGuardLogs(0)">清空（{{ guardLogs.length }} 条）</button>
+          </view>
+          <view class="card" v-for="rec in guardLogs" :key="rec.id">
+            <view class="rec-head">
+              <text class="mini-tag" :class="rec.result === 'sent' ? 'ok-tag' : 'bad-tag'">{{ guardResultText(rec.result) }}</text>
+              <text class="rec-reason">{{ rec.action }}</text>
+              <text class="rec-time">{{ formatTime(rec.createdAt) }}</text>
+            </view>
+            <text class="rec-account">{{ rec.email || '（未提供邮箱）' }}</text>
+            <text class="rec-meta">IP {{ rec.ip || '—' }} · {{ rec.userAgent ? rec.userAgent.slice(0, 40) : '—' }}</text>
+            <text class="rec-meta" v-if="rec.flags && rec.flags.length">异常标记：{{ rec.flags.join(' / ') }}</text>
+            <text class="rec-meta" v-if="rec.detail">详情：{{ rec.detail }}</text>
+          </view>
+          <view class="empty" v-if="!guardLogs.length && !loading">暂无请求日志</view>
+        </view>
+      </view>
+
       <!-- ========== 商品管理 ========== -->
       <view v-if="activeTab === 'books'">
         <view class="toolbar">
           <input class="search-input" v-model="bookQuery" placeholder="搜索书名 / 作者 / ISBN / 卖家ID" @keyup.enter="loadBooks" />
-          <button class="btn-plain small" @click="loadBooks">搜索</button>
+          <button class="btn-plain small" @click="refreshBooks">搜索</button>
         </view>
         <view class="verify-filter">
-          <text v-for="f in bookFilters" :key="f.key" class="filter-chip" :class="{ active: bookFilter === f.key }" @click="bookFilter = f.key; loadBooks()">{{ f.label }}</text>
+          <text v-for="f in bookFilters" :key="f.key" class="filter-chip" :class="{ active: bookFilter === f.key }" @click="bookFilter = f.key; refreshBooks()">{{ f.label }}</text>
         </view>
         <view class="list-summary" v-if="bookTotal">共 {{ bookTotal }} 本书，当前显示 {{ books.length }} 本</view>
         <view class="card" v-for="book in books" :key="book.id">
@@ -299,6 +365,11 @@
             <button v-if="book.status === 'removed'" class="btn-approve small" @click="setBookStatus(book, 'available')">上架</button>
             <button v-if="canDeleteBook(book)" class="btn-danger small" @click="deleteBook(book)">删除</button>
           </view>
+        </view>
+        <view class="pager" v-if="bookPageCount > 1">
+          <button class="btn-plain small" :disabled="bookPage <= 1" @click="gotoBookPage(bookPage - 1)">上一页</button>
+          <text class="pager-info">{{ bookPage }} / {{ bookPageCount }}</text>
+          <button class="btn-plain small" :disabled="bookPage >= bookPageCount" @click="gotoBookPage(bookPage + 1)">下一页</button>
         </view>
         <view class="empty" v-if="!books.length && !loading">{{ bookQuery || bookFilter !== 'all' ? '没有符合条件的商品' : '暂无商品' }}</view>
       </view>
@@ -511,6 +582,7 @@ const tabs = [
   { key: 'orders', label: '订单' },
   { key: 'banners', label: '运营位' },
   { key: 'mail', label: '邮件' },
+  { key: 'guard', label: '验证码' },
   { key: 'storage', label: '存储' },
   { key: 'logs', label: '日志' }
 ];
@@ -604,6 +676,9 @@ const books = ref([]);
 const bookQuery = ref('');
 const bookFilter = ref('all');
 const bookTotal = ref(0);
+const bookPage = ref(1);
+const bookPageSize = 30;
+const bookPageCount = computed(() => Math.max(1, Math.ceil(bookTotal.value / bookPageSize)));
 const bookFilters = [
   { key: 'all', label: '全部' },
   { key: 'available', label: '可购买' },
@@ -615,6 +690,20 @@ const bookFilters = [
 const orders = ref([]);
 const banners = ref([]);
 const logs = ref([]);
+
+// 注册验证码防护：统计 + 请求日志 + 可调阈值 / hCaptcha 密钥
+const guardStats = ref({});
+const guardLogs = ref([]);
+const guardOnlyFlagged = ref(false);
+const guardSaving = ref(false);
+const guardForm = ref({ ipPerMinute: 2, ipPerDay: 10, emailPerDay: 1, hcaptchaSiteKey: '', hcaptchaSecret: '' });
+let guardFormLoaded = false;
+const GUARD_RESULT_TEXT = {
+  sent: '已发码', blocked_domain: '域名拦截', rate_limited: '限流拦截', captcha_failed: '人机校验失败',
+  token_invalid: '令牌无效', no_token: '缺少令牌', send_failed: '发送失败', token_issued: '换取令牌',
+  invalid_email: '邮箱格式错误', already_registered: '邮箱已注册'
+};
+const guardResultText = r => GUARD_RESULT_TEXT[r] || r || '未知';
 
 // 求购帖（用户发布的「买书」信息）
 const requests = ref([]);
@@ -675,6 +764,7 @@ function loadTab(key) {
   if (key === 'orders') return loadOrders();
   if (key === 'banners') return loadBanners();
   if (key === 'mail') return loadMailSettings();
+  if (key === 'guard') return loadGuardLogs();
   if (key === 'storage') return loadStorage();
   if (key === 'logs') return loadLogs();
   return Promise.resolve();
@@ -963,16 +1053,72 @@ function quickToggleFreeze(user) {
 }
 
 async function loadBooks() {
-  const result = await call('adminGetBooks', { q: bookQuery.value.trim(), status: bookFilter.value });
+  const result = await call('adminGetBooks', {
+    q: bookQuery.value.trim(),
+    status: bookFilter.value,
+    page: bookPage.value,
+    pageSize: bookPageSize,
+  });
   if (result) {
     books.value = result.data || [];
     bookTotal.value = Number(result.total) || books.value.length;
   }
 }
 
+// 搜索或切换筛选都回到第一页，否则会停在一个已不存在的页码上
+function refreshBooks() { bookPage.value = 1; return loadBooks(); }
+function gotoBookPage(next) {
+  const clamped = Math.min(Math.max(next, 1), bookPageCount.value);
+  if (clamped === bookPage.value) return;
+  bookPage.value = clamped;
+  loadBooks();
+}
+
 async function loadOrders() { const r = await call('adminGetOrders'); if (r) orders.value = r.data || []; }
 async function loadBanners() { const r = await call('adminGetBanners'); if (r) banners.value = r.data || []; }
 async function loadLogs() { const r = await call('adminGetLogs'); if (r) logs.value = r.data || []; }
+
+/* ================= 注册验证码防护 ================= */
+
+async function loadGuardLogs() {
+  const r = await call('adminGetEmailGuardLogs', {
+    limit: 100,
+    flagged: guardOnlyFlagged.value ? 1 : ''
+  });
+  if (!r) return;
+  guardLogs.value = r.data || [];
+  guardStats.value = r.stats || guardStats.value || {};
+  if (!guardFormLoaded && guardStats.value.limits) {
+    guardForm.value.ipPerMinute = guardStats.value.limits.ipPerMinute;
+    guardForm.value.ipPerDay = guardStats.value.limits.ipPerDay;
+    guardForm.value.emailPerDay = guardStats.value.limits.emailPerDay;
+    guardForm.value.hcaptchaSiteKey = (guardStats.value.captcha && guardStats.value.captcha.siteKey) || '';
+    guardFormLoaded = true;
+  }
+}
+
+function toggleGuardFlagged() {
+  guardOnlyFlagged.value = !guardOnlyFlagged.value;
+  loadGuardLogs();
+}
+
+async function saveGuardSettings() {
+  if (guardSaving.value) return;
+  guardSaving.value = true;
+  const r = await call('adminSaveEmailGuardSettings', { ...guardForm.value });
+  guardSaving.value = false;
+  if (!r) return;
+  guardForm.value.hcaptchaSecret = '';
+  wx.showToast({ title: '已保存', icon: 'success' });
+  loadGuardLogs();
+}
+
+async function clearGuardLogs(keepDays) {
+  const r = await call('adminClearEmailGuardLogs', { keepDays });
+  if (!r) return;
+  wx.showToast({ title: r.message || '已清空', icon: 'none' });
+  loadGuardLogs();
+}
 
 /* ================= 求购帖管理（用户发布的「买书」信息） ================= */
 
@@ -1476,4 +1622,7 @@ button.small { min-width: calc(110 * var(--rpx)); height: calc(52 * var(--rpx));
 .st-actions { display: flex; margin-top: calc(20 * var(--rpx)); }
 .st-actions button { flex: 1; }
 .st-actions button + button { margin-left: calc(14 * var(--rpx)); }
+
+.pager { display: flex; align-items: center; justify-content: center; gap: calc(14 * var(--rpx)); padding: calc(16 * var(--rpx)) 0 calc(6 * var(--rpx)); }
+.pager-info { color: #6b7075; font-size: calc(21 * var(--rpx)); }
 </style>
