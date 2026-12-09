@@ -18,7 +18,8 @@ const config = require('./config');
 const COLLECTIONS = [
   'users', 'books', 'orders', 'cartItems', 'requests', 'verifications', 'banners', 'adminLogs', 'categories',
   'sessions', 'emailTokens', 'resetTokens', 'securityLogs', 'loginAttempts', 'notifications',
-  'emailCodes', 'emailCodeLogs'
+  'emailCodes', 'emailCodeLogs',
+  'chats', 'chatMessages', 'contactViewLogs', 'adminContactLogs'
 ];
 
 const SQLITE_FILE = config.dataFile.replace(/\.json$/i, '') + '.sqlite';
@@ -90,6 +91,11 @@ function seed() {
     emailTokens: [],
     resetTokens: [],
     emailCodes: [],
+    // 会话与隐私审计（v2 新增）
+    chats: [],
+    chatMessages: [],
+    contactViewLogs: [],
+    adminContactLogs: [],
     // 验证码接口审计：IP / UA / 邮箱 / 时间 / 结果 / 异常标记。
     // 同时充当「单日额度」的账本 —— 内存计数器一重启就清零，这里不会。
     emailCodeLogs: [],

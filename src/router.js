@@ -16,6 +16,7 @@ const routes = [
   { path: '/pages/changePassword/changePassword', component: () => import('./pages/ChangePassword.vue') },
   { path: '/pages/settings/settings', component: () => import('./pages/Settings.vue') },
   { path: '/pages/orderList/orderList', component: () => import('./pages/OrderList.vue') },
+  { path: '/pages/chat/chat', component: () => import('./pages/Chat.vue') },
   { path: '/pages/search/search', component: () => import('./pages/Search.vue') },
   { path: '/pages/soldOrders/soldOrders', component: () => import('./pages/SoldOrders.vue') },
   { path: '/pages/logs/logs', component: () => import('./pages/Logs.vue') },

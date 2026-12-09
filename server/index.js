@@ -108,31 +108,88 @@ function hasOrderBetween(a, b) {
      (String(o.buyerId) === y && String(o.sellerId) === x)));
 }
 
+// 四档：wecom（企业微信实名，默认）/ wecom_name（只留搜索名）/ phone（手机号兜底）/ none（什么都不留）
+const CONTACT_MODES = ['wecom', 'wecom_name', 'phone', 'none'];
+function effectiveContactMode(owner) {
+  const m = owner && owner.contactMode;
+  return CONTACT_MODES.includes(m) ? m : 'wecom';
+}
+
+// none 档必须等卖家确认出售（trading/completed）才放开，下单那一下不给
+function hasTradingOrder(a, b) {
+  const x = String(a), y = String(b);
+  return db.get('orders').some(o =>
+    ['trading', 'completed'].includes(o.status) &&
+    ((String(o.buyerId) === x && String(o.sellerId) === y) ||
+     (String(o.buyerId) === y && String(o.sellerId) === x)));
+}
+
 function contactVisibleTo(owner, viewer) {
   if (!owner) return false;
   if (viewer && String(viewer.id) === String(owner.id)) return true;
-  const mode = owner.contactVisible || 'order_only';
-  if (mode === 'private') return false;
-  if (mode === 'public') return Boolean(viewer);
-  return Boolean(viewer) && hasOrderBetween(viewer.id, owner.id);
+  if (!viewer) return false;
+  // 旧三档显式设置过的值继续有效（向后兼容）；默认 order_only 走新四档
+  const legacy = owner.contactVisible;
+  if (legacy === 'private') return false;
+  if (legacy === 'public') return true;
+  const mode = effectiveContactMode(owner);
+  if (mode === 'none') return hasTradingOrder(viewer.id, owner.id);
+  return hasOrderBetween(viewer.id, owner.id);
 }
 
-// 对外的联系方式块。无权查看时只回 { visible:false }，
-// 绝不回一串空字符串冒充「已授权但没填」——那种接口会诱导前端展示空白卡片。
+function maskPhone(v) {
+  const s = String(v || '');
+  return s.length === 11 ? s.slice(0, 3) + '****' + s.slice(7) : (s ? '***' : '');
+}
+function maskContact(v) {
+  const s = String(v || '');
+  return s.length <= 2 ? (s ? '*' : '') : s.slice(0, 2) + '***';
+}
+
+// 对外的联系方式块。无权查看时只回 { visible:false }，绝不回空字符串冒充已授权。
+// 每次下发都记审计：谁、何时、看了谁、因哪个订单 —— 被骚扰时可以倒查。
 function contactBlock(owner, viewer) {
-  const mode = (owner && owner.contactVisible) || 'order_only';
+  const mode = effectiveContactMode(owner);
   if (!contactVisibleTo(owner, viewer)) {
-    return { visible: false, mode, reason: mode === 'private' ? '对方未公开联系方式' : '确认交易后可见' };
+    return { visible: false, mode, reason: mode === 'none' ? '卖家确认出售后可见' : '确认交易后可见' };
   }
-  return {
-    visible: true,
-    mode,
-    isSelf: Boolean(viewer && String(viewer.id) === String(owner.id)),
-    qq: (owner && owner.contactQq) || '',
-    wechat: (owner && owner.contactWechat) || '',
-    phone: (owner && owner.contactPhone) || '',
-    meetPoint: (owner && owner.defaultMeetPoint) || ''
+  const isSelf = Boolean(viewer && String(viewer.id) === String(owner.id));
+  // 旧 public 档仍下发原文，兼容已设置过的老账号
+  if (owner.contactVisible === 'public') {
+    return {
+      visible: true, mode, isSelf,
+      qq: owner.contactQq || '', wechat: owner.contactWechat || '', phone: owner.contactPhone || '',
+      wecomName: owner.wecomName || '', wecomId: owner.wecomId || '',
+      meetPoint: owner.defaultMeetPoint || '', phoneRevealPending: false,
+    };
+  }
+  if (viewer && owner && !isSelf) {
+    const order = db.get('orders').find(o =>
+      CONTACT_VISIBLE_ORDER_STATUSES.has(o.status) &&
+      ((String(o.buyerId) === String(viewer.id) && String(o.sellerId) === String(owner.id)) ||
+       (String(o.sellerId) === String(viewer.id) && String(o.buyerId) === String(owner.id))));
+    db.insert('contactViewLogs', {
+      id: db.nextId('contactViewLog'),
+      viewerId: viewer.id, ownerId: owner.id, orderId: order ? order.id : null,
+      mode, createdAt: now(),
+    });
+  }
+  const result = {
+    visible: true, mode, isSelf,
+    wecomName: (owner && owner.wecomName) || '',
+    wecomId: (owner && owner.wecomId) || '',
+    qq: '', wechat: '', phone: '',
+    meetPoint: (owner && owner.defaultMeetPoint) || '',
+    phoneRevealPending: false,
   };
+  if (mode === 'wecom' || mode === 'wecom_name') return result;
+  if (mode === 'phone') {
+    result.phone = maskPhone(owner && owner.contactPhone);
+    result.qq = maskContact(owner && owner.contactQq);
+    result.phoneRevealPending = !isSelf && Boolean(owner && owner.contactPhone);
+    return result;
+  }
+  return result;
 }
 
 // 联系方式格式校验：一律宽松优先 —— 目的只是挡住明显不是联系方式的内容，
@@ -1719,8 +1776,13 @@ function lockBookForOrder(book, buyer) {
     createdAt: now(), lockedAt: now()
   };
   db.get('orders').unshift(order);
-  // 只落盘这一单涉及的两张表：订单是新增、书籍是状态变更
-  db.persist(['orders', 'books']);
+  // 下单即建一对一会话：没有它，「什么都不留」那档卖家没法回复「我愿意卖」
+  db.get('chats').unshift({
+    id: db.nextId('chat'), orderId: order.id,
+    buyerId: order.buyerId, sellerId: order.sellerId, bookId: book.id,
+    status: 'active', createdAt: now(), lastMessageAt: now(),
+  });
+  db.persist(['orders', 'books', 'chats']);
   invalidateHomepageCache();
   return { ok: true, order };
 }
@@ -1834,6 +1896,80 @@ app.post('/api/orders/:id/cancel', authRequired, (req, res) => {
   releaseBook(book, order);
   db.persist();
   ok(res, { message: '订单已取消，商品已恢复可购买', data: orderSummary(order) });
+});
+
+/* ================= 站内会话 =================
+ * 只围绕订单存在：不能主动找陌生人聊，减少骚扰入口。
+ */
+function orderForParticipant(orderId, userId) {
+  return db.get('orders').find(o =>
+    String(o.id) === String(orderId) &&
+    (String(o.buyerId) === String(userId) || String(o.sellerId) === String(userId)));
+}
+
+// 拦截站内直接交换联系方式：平台建议走企业微信，站内不备份手机号/微信号
+const CHAT_BLOCK_RULES = [
+  { re: /1[3-9]\d{9}/, hint: '不要在站内留手机号，请确认交易后通过企业微信联系' },
+  { re: /(微信|wechat|wx)[号:\s]*[:：]?\s*[a-zA-Z][a-zA-Z0-9_-]{5,}/i, hint: '不要在站内留微信号，请通过企业微信联系' },
+  { re: /QQ[号:\s]*[:：]?\s*\d{5,12}/i, hint: '不要在站内留 QQ 号，请通过企业微信联系' },
+];
+
+app.get('/api/chats/:orderId', authRequired, (req, res) => {
+  const order = orderForParticipant(req.params.orderId, req.user.id);
+  if (!order) return fail(res, 404, '订单不存在或无权查看');
+  const chat = db.get('chats').find(c => String(c.orderId) === String(order.id));
+  if (!chat) return fail(res, 404, '会话不存在');
+  ok(res, {
+    data: {
+      chatId: chat.id, orderId: order.id, bookId: order.bookId,
+      status: order.status,
+      isSeller: String(order.sellerId) === String(req.user.id),
+      messages: db.get('chatMessages')
+        .filter(m => String(m.chatId) === String(chat.id))
+        .map(m => ({ id: m.id, senderId: m.senderId, type: m.type, content: m.content, createdAt: m.createdAt })),
+    },
+  });
+});
+
+app.post('/api/chats/:orderId/message', authRequired, (req, res) => {
+  const order = orderForParticipant(req.params.orderId, req.user.id);
+  if (!order) return fail(res, 404, '订单不存在或无权查看');
+  if (['cancelled', 'timeout'].includes(order.status)) return fail(res, 400, '订单已关闭，不能再发消息');
+  const chat = db.get('chats').find(c => String(c.orderId) === String(order.id));
+  if (!chat) return fail(res, 404, '会话不存在');
+  const type = String((req.body || {}).type || 'text');
+  const content = String((req.body || {}).content || '').trim().slice(0, 500);
+  if (!content) return fail(res, 400, '消息不能为空');
+  if (type === 'text') {
+    for (const rule of CHAT_BLOCK_RULES) {
+      if (rule.re.test(content)) return fail(res, 400, rule.hint);
+    }
+  }
+  const msg = {
+    id: db.nextId('chatMessage'), chatId: chat.id,
+    senderId: req.user.id, type: type === 'image' ? 'image' : 'text',
+    content, createdAt: now(),
+  };
+  chat.lastMessageAt = msg.createdAt;
+  db.insert('chatMessages', msg);
+  db.persist(['chats']);
+  ok(res, { data: msg });
+});
+
+// 四档联系方式设置（默认企业微信实名）
+app.post('/api/users/contact-mode', authRequired, (req, res) => {
+  const body = req.body || {};
+  const mode = String(body.mode || '');
+  if (!CONTACT_MODES.includes(mode)) return fail(res, 400, '不支持的联系方式档位');
+  const wecomName = String(body.wecomName || '').trim().slice(0, 40);
+  const wecomId = String(body.wecomId || '').trim().slice(0, 40);
+  if (mode === 'wecom' && !wecomName) return fail(res, 400, '请填写企业微信显示名（建议：姓名-专业-年级）');
+  req.user.contactMode = mode;
+  req.user.wecomName = wecomName;
+  req.user.wecomId = wecomId;
+  req.user.updatedAt = now();
+  db.persist();
+  ok(res, { message: '已保存', data: { mode, wecomName, wecomId } });
 });
 
 app.get('/api/orders/mine', authRequired, (req, res) => {
@@ -2103,6 +2239,11 @@ app.get('/api/admin/users', adminRequired, (req, res) => {
   ok(res, {
     data: list.map(user => ({
       ...publicUser(user),
+      // 后台列表只给脱敏值：要看完整号码必须逐个点、填理由、写审计
+      contactPhone: maskPhone(user.contactPhone),
+      contactQq: maskContact(user.contactQq),
+      contactWechat: maskContact(user.contactWechat),
+      contactMode: effectiveContactMode(user),
       proofImage: user.proofImage || '',
       bookCount: bookCountMap.get(user.id) || 0,
       orderCount: orderCountMap.get(user.id) || 0,
@@ -2125,6 +2266,37 @@ app.get('/api/admin/users', adminRequired, (req, res) => {
 });
 
 // 某个用户发布过的全部书籍（含已下架/已售出），供后台从用户列表下钻查看
+// 管理员按需查看完整联系方式：必须填理由，每次都写审计，且每人每天限量
+app.get('/api/admin/users/:id/contact', adminRequired, (req, res) => {
+  const user = db.findById('users', req.params.id);
+  if (!user) return fail(res, 404, '用户不存在');
+  const reason = String(req.query.reason || '').trim().slice(0, 200);
+  if (reason.length < 4) return fail(res, 400, '请填写查看理由（至少 4 个字）');
+  const adminId = req.admin && req.admin.id;
+  const dayAgo = Date.now() - 24 * 3600 * 1000;
+  const todayViews = db.get('adminContactLogs').filter(x =>
+    String(x.adminId) === String(adminId) && Date.parse(x.createdAt) > dayAgo).length;
+  if (todayViews >= 20) return fail(res, 429, '今日查看完整联系方式已达上限（20 次）');
+  db.insert('adminContactLogs', {
+    id: db.nextId('adminContactLog'),
+    adminId, targetUserId: user.id, reason, ip: clientIp(req), createdAt: now(),
+  });
+  ok(res, {
+    data: {
+      userId: user.id, nickName: user.nickName || '',
+      contactPhone: user.contactPhone || '', contactQq: user.contactQq || '',
+      contactWechat: user.contactWechat || '', wecomName: user.wecomName || '',
+      wecomId: user.wecomId || '', contactMode: effectiveContactMode(user),
+    },
+  });
+});
+
+app.get('/api/admin/contact-audit', adminRequired, (req, res) => {
+  const list = db.get('adminContactLogs').slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const page = paginate(list, req.query.page, req.query.pageSize || 20);
+  ok(res, { data: page.data, pagination: page.pagination });
+});
+
 app.get('/api/admin/users/:id/books', adminRequired, (req, res) => {
   const user = db.findById('users', req.params.id);
   if (!user) return fail(res, 404, '用户不存在');

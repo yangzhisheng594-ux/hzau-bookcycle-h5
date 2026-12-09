@@ -55,8 +55,8 @@
       </view>
     </view>
 
-    <!-- ========== 隐私设置 ========== -->
-    <view class="block">
+    <!-- ========== 隐私设置（旧三档已被下方四档替代） ========== -->
+    <view class="block" v-if="false">
       <view class="block-title">联系方式公开范围</view>
       <view class="card">
         <view class="vis-option" v-for="opt in visibilityOptions" :key="opt.key" @click="contactVisible = opt.key">
@@ -68,6 +68,29 @@
         </view>
       </view>
       <text class="block-note vis-tip">默认「仅交易对方可见」：有人确认购买你的书、或你确认购买他人的书之后，双方才能互相看到联系方式。</text>
+    </view>
+
+    <!-- ========== 联系方式四档（企业微信优先） ========== -->
+    <view class="block">
+      <view class="block-title">交易联系方式</view>
+      <text class="block-note">校内同学都能在企业微信搜到你。推荐填「姓名-专业-年级」，同名也能找到对的人。</text>
+      <view class="mode-chips">
+        <view class="mode-chip" v-for="m in modeOptions" :key="m.key" :class="{ active: contactMode === m.key }" @click="contactMode = m.key">
+          <text class="mode-label">{{ m.label }}</text>
+          <text class="mode-desc">{{ m.desc }}</text>
+        </view>
+      </view>
+      <view class="card" v-if="contactMode === 'wecom' || contactMode === 'wecom_name'">
+        <view class="input-row"><text class="input-label">搜索名</text><input class="input-field" v-model="wecomName" placeholder="例：林小雨-动物医学-大三" maxlength="40" /></view>
+        <view class="input-row" v-if="contactMode === 'wecom'"><text class="input-label">企业微信号</text><input class="input-field" v-model="wecomId" placeholder="选填" maxlength="40" /></view>
+      </view>
+      <view class="card" v-if="contactMode === 'phone'">
+        <text class="block-note">选择手机号后，对方只能看到脱敏号码，需你同意才能查看完整号码。建议用小号。</text>
+      </view>
+      <view class="card" v-if="contactMode === 'none'">
+        <text class="block-note">不留任何联系方式。有人下单后系统会在订单会话里通知你，你确认出售后才开放企业微信搜索名。</text>
+      </view>
+      <button class="save-btn secondary" :disabled="savingMode" @click="saveContactMode">{{ savingMode ? '保存中…' : '保存联系方式设置' }}</button>
     </view>
 
     <button class="save-btn" :disabled="saving" @click="saveProfile">{{ saving ? '保存中…' : '保存资料' }}</button>
@@ -88,6 +111,33 @@ const meetPoint = ref('');
 const bio = ref('');
 const contactVisible = ref('order_only');
 const saving = ref(false);
+const contactMode = ref('wecom');
+const wecomName = ref('');
+const wecomId = ref('');
+const savingMode = ref(false);
+
+const modeOptions = [
+  { key: 'wecom', label: '企业微信实名（推荐）', desc: '搜索名 + 专业年级，可搜到真人、可拉黑' },
+  { key: 'wecom_name', label: '只留搜索名', desc: '不给企业微信号，同名需自行核对' },
+  { key: 'phone', label: '手机号兜底', desc: '默认脱敏，需你同意才看完整号' },
+  { key: 'none', label: '什么都不留', desc: '你确认出售后才开放联系方式' },
+];
+
+async function saveContactMode() {
+  savingMode.value = true;
+  try {
+    const res = await wx.cloud.callFunction({
+      name: 'setContactMode',
+      data: { mode: contactMode.value, wecomName: wecomName.value, wecomId: wecomId.value },
+    });
+    const r = res && res.result;
+    wx.showToast({ title: (r && r.message) || (r && r.success ? '已保存' : '保存失败'), icon: 'none' });
+  } catch (e) {
+    wx.showToast({ title: '保存失败', icon: 'none' });
+  } finally {
+    savingMode.value = false;
+  }
+}
 
 const visibilityOptions = [
   { key: 'order_only', label: '仅交易对方可见（推荐）', desc: '确认订单后双方互相可见，其他人只看到锁定提示' },
@@ -104,6 +154,9 @@ onMounted(async () => {
   contactQq.value = userInfo.contactQq || '';
   contactWechat.value = userInfo.contactWechat || '';
   contactPhone.value = userInfo.contactPhone || '';
+  contactMode.value = userInfo.contactMode || 'wecom';
+  wecomName.value = userInfo.wecomName || '';
+  wecomId.value = userInfo.wecomId || '';
   meetPoint.value = userInfo.defaultMeetPoint || '';
   bio.value = userInfo.bio || '';
   contactVisible.value = userInfo.contactVisible || 'order_only';
@@ -244,4 +297,14 @@ async function saveProfile() {
  *    必须补 max-width + margin:auto 把它约束回容器内 —— 与 Publish / Checkout 的吸底条同一写法。 */
 .save-btn { position: fixed; right: calc(24 * var(--rpx)); bottom: calc(18 * var(--rpx) + env(safe-area-inset-bottom)); left: calc(24 * var(--rpx)); z-index: 60; display: flex; align-items: center; justify-content: center; width: auto; max-width: calc(var(--app-max-width) - calc(48 * var(--rpx))); height: calc(84 * var(--rpx)); margin: 0 auto; border-radius: calc(17 * var(--rpx)); background: #166a3f !important; color: #fff; font-size: calc(28 * var(--rpx)); font-weight: 700; line-height: calc(84 * var(--rpx)); box-shadow: 0 calc(10 * var(--rpx)) calc(24 * var(--rpx)) rgba(22, 106, 63,.28); }
 .save-btn[disabled] { opacity: .72; }
+
+.mode-chips { display: flex; flex-direction: column; gap: calc(14 * var(--rpx)); margin: calc(18 * var(--rpx)) 0; }
+.mode-chip { padding: calc(18 * var(--rpx)) calc(22 * var(--rpx)); border: calc(1 * var(--rpx)) solid #e6e9e7; border-radius: calc(14 * var(--rpx)); background: #fff; }
+.mode-chip.active { border-color: #166a3f; background: #f2f7f3; }
+.mode-label { display: block; color: #1f3b2e; font-size: calc(25 * var(--rpx)); font-weight: 650; }
+.mode-desc { display: block; margin-top: calc(6 * var(--rpx)); color: #8d98a8; font-size: calc(20 * var(--rpx)); }
+.save-btn.secondary { margin-top: calc(18 * var(--rpx)); background: #fff; color: #166a3f; border: calc(1 * var(--rpx)) solid #166a3f; }
+.input-row { display: flex; align-items: center; min-height: calc(80 * var(--rpx)); }
+.input-label { width: calc(150 * var(--rpx)); color: #4a6355; font-size: calc(23 * var(--rpx)); }
+.input-field { flex: 1; font-size: calc(23 * var(--rpx)); }
 </style>

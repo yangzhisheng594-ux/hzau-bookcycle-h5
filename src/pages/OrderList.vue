@@ -15,6 +15,7 @@
         <view class="handover-note closed" v-if="item.status === 'timeout'"><text class="handover-mark">时</text><text>订单超时已自动关闭，商品已恢复可购买</text></view>
         <view class="handover-note closed" v-if="item.status === 'cancelled'"><text class="handover-mark">消</text><text>订单已取消（{{ item.cancelReason || '主动取消' }}），商品已恢复可购买</text></view>
         <view class="order-actions">
+          <button class="btn-chat" @click="openChat(item.orderId)">沟通</button>
           <button class="btn-cancel" v-if="item.status === 'locked'" @click="cancelOrder(item.orderId)">取消订单</button>
           <button v-if="item.status === 'trading'" @click="completeOrder(item.orderId)">确认完成</button>
           <button class="btn-cancel" v-if="item.status === 'locked'" @click="completeOrder(item.orderId)">已面交，直接完成</button>
@@ -142,6 +143,8 @@ function completeOrder(orderId) {
     }
   });
 }
+
+function openChat(orderId) { wx.navigateTo({ url: `/pages/chat/chat?orderId=${orderId}` }); }
 
 function goToHome() { wx.switchTab({ url: '/pages/index/index' }); }
 function goLogin() { wx.navigateTo({ url: '/pages/auth/auth' }); }

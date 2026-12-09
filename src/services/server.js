@@ -167,6 +167,11 @@ const routes = {
   adminCreateBanner: d => request('POST', '/api/admin/banners', { admin: true, body: d }),
   adminUpdateBanner: d => request('PUT', `/api/admin/banners/${d.id}`, { admin: true, body: d }),
   adminDeleteBanner: d => request('DELETE', `/api/admin/banners/${d.id}`, { admin: true }),
+  getChat: d => request('GET', `/api/chats/${d.orderId}`, { auth: true }),
+  sendChatMessage: d => request('POST', `/api/chats/${d.orderId}/message`, { auth: true, body: d }),
+  setContactMode: d => request('POST', '/api/users/contact-mode', { auth: true, body: d }),
+  adminGetContact: d => request('GET', `/api/admin/users/${d.id}/contact?reason=${encodeURIComponent(d.reason || '')}`, { admin: true }),
+  adminContactAudit: d => request('GET', '/api/admin/contact-audit?' + qs(d || {}), { admin: true }),
   adminGetLogs: () => request('GET', '/api/admin/logs', { admin: true })
 };
 

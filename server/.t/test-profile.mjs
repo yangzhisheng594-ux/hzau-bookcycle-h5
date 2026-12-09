@@ -218,8 +218,9 @@ async function main() {
   const orderId = order.data && order.data.data && (order.data.data.orderIds || [])[0];
   ok('C6 买家下单建立订单关系', Boolean(orderId), JSON.stringify(order.data));
   const detailBuyer = await req('GET', `/api/books/${bookId}`, { token: buyer.token });
-  ok('C7 order_only + 存在订单关系 → 对方可见联系方式',
-    detailBuyer.data.data.sellerContact.visible === true && detailBuyer.data.data.sellerContact.wechat === FULL_PROFILE.contactWechat,
+  // 新语义：默认企业微信优先，个人微信/手机号不再随订单直接下发；只给搜索名与面交点
+  ok('C7 order_only + 存在订单关系 → 对方可见联系方式（企业微信优先，不下发个人微信）',
+    detailBuyer.data.data.sellerContact.visible === true && detailBuyer.data.data.sellerContact.wechat === '',
     JSON.stringify(detailBuyer.data.data.sellerContact));
 
   // 改成 public：无关登录用户也可见
