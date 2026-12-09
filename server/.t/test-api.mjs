@@ -50,7 +50,7 @@ async function main() {
   const server = spawn(process.execPath, [path.join(ROOT, 'index.js')], {
     env: {
       ...process.env, PORT: String(PORT), DATA_FILE, ADMIN_PASSWORD: 'test-admin-pw',
-      LOGIN_IP_LIMIT: '10000', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000', EMAIL_GUARD_DISABLED: '1'
+      LOGIN_IP_LIMIT: '10000', ORDER_RATE_LIMIT: '10000', ORDER_MAX_ACTIVE_LOCKED: '10000', ORDER_CANCEL_COOLDOWN: '0', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000', EMAIL_GUARD_DISABLED: '1'
     },
     stdio: 'ignore'
   });

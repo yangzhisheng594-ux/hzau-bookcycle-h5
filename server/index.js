@@ -16,6 +16,7 @@ const emailGuard = require('./emailGuard');
 const { sign, optionalAuth, authRequired, adminRequired, approvedRequired } = auth;
 
 const app = express();
+app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 app.use(optionalAuth);
 
@@ -65,11 +66,20 @@ function publicUser(user) {
  */
 const CONTACT_VISIBILITY = ['public', 'order_only', 'private'];
 
+// 联系方式可见性依赖「有过订单关系」，但只认仍然有效的关系。
+// 之前不看状态：下一次单再取消，就能永久拿到对方手机号 —— 这是现成的套取路径。
+// 下单风控阈值。测试套件会在一个进程里连续下单并取消，这几项都要能放开
+const ORDER_RATE_LIMIT = Number(process.env.ORDER_RATE_LIMIT) || 5;
+const ORDER_MAX_ACTIVE_LOCKED = Number(process.env.ORDER_MAX_ACTIVE_LOCKED) || 10;
+const ORDER_CANCEL_COOLDOWN = process.env.ORDER_CANCEL_COOLDOWN === '0' ? 0 : 3;
+
+const CONTACT_VISIBLE_ORDER_STATUSES = new Set(['locked', 'trading', 'completed']);
 function hasOrderBetween(a, b) {
   const x = String(a), y = String(b);
   return db.get('orders').some(o =>
-    (String(o.buyerId) === x && String(o.sellerId) === y) ||
-    (String(o.buyerId) === y && String(o.sellerId) === x));
+    CONTACT_VISIBLE_ORDER_STATUSES.has(o.status) &&
+    ((String(o.buyerId) === x && String(o.sellerId) === y) ||
+     (String(o.buyerId) === y && String(o.sellerId) === x)));
 }
 
 function contactVisibleTo(owner, viewer) {
@@ -1164,14 +1174,45 @@ const upload = multer({
   }
 });
 
+// 按文件头判定真实类型：客户端给的 Content-Type 可以随便写，
+// 只信 MIME 等于允许把任意二进制（HTML/压缩包/可执行文件）伪装成图片托管进来。
+function sniffImageType(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return { mime: 'image/jpeg', ext: '.jpg' };
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return { mime: 'image/png', ext: '.png' };
+  if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') return { mime: 'image/webp', ext: '.webp' };
+  return null;
+}
+
+// 每日上传配额：不设上限时，一个账号就能把磁盘写满（每张 2MB，无总量控制）
+const UPLOAD_DAILY_LIMIT = Number(process.env.UPLOAD_DAILY_LIMIT) || 60;
+const uploadCounters = new Map(); // `${userId}:${YYYY-MM-DD}` → count
+function consumeUploadQuota(userId) {
+  const day = new Date().toISOString().slice(0, 10);
+  const key = `${userId}:${day}`;
+  const used = uploadCounters.get(key) || 0;
+  if (used >= UPLOAD_DAILY_LIMIT) return false;
+  uploadCounters.set(key, used + 1);
+  // 跨天清理：只保留当天与昨天的桶，避免 Map 无限增长
+  if (uploadCounters.size > 5000) {
+    for (const k of uploadCounters.keys()) if (!k.endsWith(day)) uploadCounters.delete(k);
+  }
+  return true;
+}
+
 // type=proof → 私有目录（审核截图，仅本人/管理员可见）；其余 → 公开目录
 app.post('/api/upload', authRequired, upload.single('file'), (req, res) => {
   if (!req.file) return fail(res, 400, '未接收到文件');
+  const sniffed = sniffImageType(req.file.buffer);
+  if (!sniffed) return fail(res, 400, '文件内容不是有效图片（仅支持 JPG/PNG/WebP）');
+  if (!consumeUploadQuota(req.user.id)) {
+    return fail(res, 429, `今日上传已达上限（${UPLOAD_DAILY_LIMIT} 张），请明天再试`);
+  }
   const type = String(req.body.type || 'public');
   const scope = type === 'proof' ? 'private' : 'public';
   const dir = path.join(config.uploadDir, scope);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  const ext = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[req.file.mimetype] || '.jpg';
+  const ext = sniffed.ext;
   const name = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
   fs.writeFileSync(path.join(dir, name), req.file.buffer);
   const url = scope === 'private' ? `/api/files/private/${name}` : `/uploads/public/${name}`;
@@ -1635,6 +1676,24 @@ function lockBookForOrder(book, buyer) {
 // 确认购买（支持购物车多本）：逐本原子锁，部分失败返回明细
 app.post('/api/orders', approvedRequired, (req, res) => {
   if (guardRestriction(req, res, 'buy')) return;
+
+  // 反扫货三连：频率、并发持有、取消率。
+  // 没有这三道门，一个脚本就能把热门书逐本锁死 48 小时，真实用户一本都买不到。
+  const orderLimit = security.rateLimit('order:' + req.user.id, ORDER_RATE_LIMIT, 10 * 60 * 1000);
+  if (!orderLimit.ok) {
+    return fail(res, 429, `下单过于频繁，请 ${Math.ceil(orderLimit.retryAfter / 60)} 分钟后再试`);
+  }
+  const myOrders = db.get('orders').filter(o => String(o.buyerId) === String(req.user.id));
+  const activeLocked = myOrders.filter(o => o.status === 'locked').length;
+  if (activeLocked >= ORDER_MAX_ACTIVE_LOCKED) {
+    return fail(res, 429, `你还有 ${ORDER_MAX_ACTIVE_LOCKED} 笔未确认的订单，请先处理或取消其中几笔再下单`);
+  }
+  const dayAgo = Date.now() - 24 * 3600 * 1000;
+  const recentCancels = myOrders.filter(o => o.status === 'cancelled' && Date.parse(o.cancelledAt || 0) > dayAgo).length;
+  if (ORDER_CANCEL_COOLDOWN && recentCancels >= ORDER_CANCEL_COOLDOWN) {
+    return fail(res, 429, '近 24 小时取消订单过多，请明天再试');
+  }
+
   const items = Array.isArray((req.body || {}).items) ? req.body.items : [];
   if (!items.length) return fail(res, 400, '订单商品为空');
   const orders = [];
