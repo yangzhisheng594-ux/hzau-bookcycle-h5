@@ -316,7 +316,20 @@ function recordDevMail({ to, subject, text, link }) {
  * 发送邮件
  * @returns {Promise<{delivered:boolean, mode:'smtp'|'dev', link?:string, error?:string}>}
  */
+// 保留域名（RFC 2606）永远收不到信：SMTP 会「发送成功」然后被对方退回，
+// 系统误以为送达，用户却永远等不到验证码。这类地址直接走 dev 降级，不进 SMTP。
+const SYNTHETIC_MAIL_DOMAIN = /@(hzau\.test|example\.(com|net|org)|localhost|test|invalid)$/i;
+
 async function sendMail({ to, subject, text, link = '' }) {
+  if (SYNTHETIC_MAIL_DOMAIN.test(String(to || ''))) {
+    const entry = recordDevMail({ to, subject, text, link });
+    updateMeta({ devCount: Number(meta().devCount || 0) + 1 });
+    return {
+      delivered: false, mode: 'dev', synthetic: true,
+      link: entry.link || link,
+      error: '该邮箱域名为测试保留域，无法收信；验证码已写入后台待发队列',
+    };
+  }
   const client = getTransporter();
   if (client) {
     try {

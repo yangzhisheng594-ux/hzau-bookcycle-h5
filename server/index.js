@@ -91,6 +91,10 @@ const CONTACT_VISIBILITY = ['public', 'order_only', 'private'];
 // 联系方式可见性依赖「有过订单关系」，但只认仍然有效的关系。
 // 之前不看状态：下一次单再取消，就能永久拿到对方手机号 —— 这是现成的套取路径。
 // 下单风控阈值。测试套件会在一个进程里连续下单并取消，这几项都要能放开
+// dev 模式的验证码回传默认只给不可收信的保留域；测试进程显式开启，
+// 避免生产环境 SMTP 故障时任何人输入他人邮箱就能拿到验证码。
+const ALLOW_DEV_CODE = process.env.ALLOW_DEV_CODE === '1';
+
 const ORDER_RATE_LIMIT = Number(process.env.ORDER_RATE_LIMIT) || 5;
 const ORDER_MAX_ACTIVE_LOCKED = Number(process.env.ORDER_MAX_ACTIVE_LOCKED) || 10;
 const ORDER_CANCEL_COOLDOWN = process.env.ORDER_CANCEL_COOLDOWN === '0' ? 0 : 3;
@@ -491,7 +495,7 @@ app.post('/api/auth/email-code', async (req, res) => {
     message: isSmtp
       ? `验证码已发送至 ${email}，${minutes} 分钟内有效`
       : '邮件服务当前不可用，请直接使用下方验证码完成注册',
-    devEmailCode: isSmtp ? '' : issued.code,
+    devEmailCode: (ALLOW_DEV_CODE || (mailRes && mailRes.synthetic)) ? issued.code : '',
     emailCodeTtlSeconds: issued.ttlSeconds,
     codeGrant: grant
   });
@@ -914,7 +918,14 @@ app.post('/api/auth/forgot-password', (req, res) => {
     to: email, nickName: user.nickName, code: issued.code,
     scene: 'reset', ttlSeconds: issued.ttlSeconds
   }).then(mailRes => {
-    ok(res, { ...generic, mailMode: mailRes.mode, delivered: Boolean(mailRes.delivered) });
+    // 只有不可收信的保留域才回传验证码供测试；真实邮箱即便 SMTP 故障也绝不回传，
+    // 否则攻击者只要输入别人的邮箱就能在邮件服务异常时直接拿到重置码。
+    ok(res, {
+      ...generic,
+      mailMode: mailRes.mode,
+      delivered: Boolean(mailRes.delivered),
+      devCode: (mailRes.synthetic || ALLOW_DEV_CODE) ? issued.code : '',
+    });
   }).catch(() => ok(res, generic));
 });
 
