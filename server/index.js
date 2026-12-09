@@ -1279,6 +1279,24 @@ let homepageCacheAt = 0;
 const HOMEPAGE_TTL = 15000;
 function invalidateHomepageCache() { homepageCache = null; homepageCacheAt = 0; }
 
+app.get('/api/health', (_req, res) => {
+  const mem = process.memoryUsage();
+  ok(res, {
+    data: {
+      uptimeSec: Math.round(process.uptime()),
+      rssMb: Math.round(mem.rss / 1048576),
+      heapUsedMb: Math.round(mem.heapUsed / 1048576),
+      counts: {
+        books: db.get('books').length,
+        users: db.get('users').length,
+        orders: db.get('orders').length,
+        cartItems: db.get('cartItems').length,
+        requests: db.get('requests').length,
+      },
+    },
+  });
+});
+
 app.get('/api/books/homepage', (req, res) => {
   if (homepageCache && Date.now() - homepageCacheAt < HOMEPAGE_TTL) {
     return ok(res, { data: homepageCache });

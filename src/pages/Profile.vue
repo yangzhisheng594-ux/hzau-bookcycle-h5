@@ -236,7 +236,7 @@ async function copyText(text) {
 </script>
 
 <style scoped>
-.container { min-height: 100vh; padding: 0 calc(24 * var(--rpx)) calc(32 * var(--rpx)); box-sizing: border-box; }
+.container { min-height: 100vh; padding: 0 calc(24 * var(--rpx)) calc(var(--tabbar-h) + calc(28 * var(--rpx))); box-sizing: border-box; }
 .page-nav { position: relative; display: flex; align-items: center; justify-content: center; height: calc(calc(104 * var(--rpx)) + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); box-sizing: border-box; }
 .page-nav-title { color: #166a3f; font-size: calc(31 * var(--rpx)); font-weight: 750; text-align: center; }
 .profile-header { display: flex; align-items: center; padding: calc(27 * var(--rpx)) calc(24 * var(--rpx)); border-radius: calc(25 * var(--rpx)); background: linear-gradient(135deg, #166a3f, #35855a); box-shadow: 0 calc(14 * var(--rpx)) calc(26 * var(--rpx)) rgba(22, 106, 63,.15); }

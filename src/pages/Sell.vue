@@ -294,7 +294,7 @@ function onReachBottom() {
 </script>
 
 <style scoped>
-.container { padding: 0 calc(24 * var(--rpx)) calc(32 * var(--rpx)); }
+.container { padding: 0 calc(24 * var(--rpx)) calc(var(--tabbar-h) + calc(28 * var(--rpx))); }
 .page-nav { position: relative; display: flex; align-items: center; justify-content: center; height: calc(calc(104 * var(--rpx)) + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); box-sizing: border-box; }
 .page-nav-title { color: #166a3f; font-size: calc(31 * var(--rpx)); font-weight: 750; }
 .nav-publish-link { position: absolute; right: 0; bottom: calc(21 * var(--rpx)); color: #71877b; font-size: calc(23 * var(--rpx)); cursor: pointer; }

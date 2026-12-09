@@ -54,10 +54,19 @@ const isbnIndex = JSON.parse(fs.readFileSync(ISBN_INDEX, 'utf8'));
  * 从第一个 3 位以上数字处截断，只留中文主体；英文课名（大学英语）不受影响。
  */
 function cleanCourseName(name) {
-  return String(name || '')
-    .replace(/\d{3,}.*$/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const raw = String(name || '').trim();
+  const cut = raw.replace(/\d{3,}.*$/, '').replace(/\s+/g, ' ').trim();
+  // 以数字开头或整段都是代码的课程名，截断后会变空 —— 这种保留原名，宁可难看也别丢课程
+  if (!cut) return raw;
+  // 英文课名在源码里是连写的（BasicTheoryofMaoZedong），按大小写边界补空格；先剥掉中文层次前缀
+  const stripped = cut.replace(/^(本科|专科|硕士|博士)/, '').trim();
+  if (/^[\x00-\x7F]+$/.test(stripped)) {
+    return stripped
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  return cut;
 }
 
 
@@ -283,7 +292,7 @@ for (const r of records) {
       isbn = hit.isbn;
       source = 'isbn-library';
     } else {
-      const core = courseName.replace(/[（(].*?[)）]/g, '').trim();
+      const core = courseName.replace(/[（(].*?[)）]/g, '').trim() || '专业课';
       title = `${core}（课程指定教材）`;
       author = '';
       publisher = '';

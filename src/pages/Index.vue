@@ -491,7 +491,7 @@ function retryLoad() { fetchHomepageBooks(); }
 .guide-notes { margin-top: calc(20 * var(--rpx)); padding: calc(18 * var(--rpx)); border-radius: calc(14 * var(--rpx)); background: #fdf8ea; }
 .guide-note { color: #9a7a38; font-size: calc(21 * var(--rpx)); line-height: 1.7; }
 .guide-close { width: 100%; height: calc(80 * var(--rpx)); margin: calc(24 * var(--rpx)) 0 0; border: 0; border-radius: calc(40 * var(--rpx)); background: #166a3f; color: #fff; font-size: calc(27 * var(--rpx)); font-weight: 700; cursor: pointer; }
-.container { padding: 0 calc(24 * var(--rpx)) calc(32 * var(--rpx)); }
+.container { padding: 0 calc(24 * var(--rpx)) calc(var(--tabbar-h) + calc(28 * var(--rpx))); }
 .page-nav { display: flex; align-items: center; justify-content: center; height: calc(calc(104 * var(--rpx)) + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); box-sizing: border-box; }
 .page-nav-title { color: #166a3f; font-size: calc(31 * var(--rpx)); font-weight: 750; letter-spacing: calc(1 * var(--rpx)); }
 .home-hero { position: relative; min-height: calc(182 * var(--rpx)); margin-top: calc(8 * var(--rpx)); padding: calc(30 * var(--rpx)) calc(32 * var(--rpx)) calc(28 * var(--rpx)); border-radius: calc(26 * var(--rpx)); background: linear-gradient(135deg, #166a3f 0%, #2c7d4e 100%); box-shadow: 0 calc(16 * var(--rpx)) calc(28 * var(--rpx)) rgba(22, 106, 63, .16); overflow: hidden; box-sizing: border-box; }
