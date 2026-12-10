@@ -56,6 +56,7 @@ async function main() {
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
     env: {
       ...process.env, PORT: String(PORT), DATA_FILE, ADMIN_PASSWORD: ADMIN_PW,
+      TRUST_PROXY: '1',                 // 本套用 XFF 模拟不同 IP，测试实例显式开启
       LOGIN_IP_LIMIT: '6',              // 同一 IP 每分钟 6 次即触发
       LOGIN_ACCOUNT_LIMIT: '10000',     // 账号频率放宽，避免干扰锁定用例
       LOGIN_DIVERSITY_ACCOUNTS: '2',    // 同 IP 命中第 3 个账号即要求人机校验

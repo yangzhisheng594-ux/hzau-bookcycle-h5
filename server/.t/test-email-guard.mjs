@@ -78,6 +78,7 @@ async function main() {
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
     env: {
       ...process.env, PORT: String(PORT), DATA_FILE, MAIL_CONFIG_FILE, ADMIN_PASSWORD: ADMIN_PW,
+      TRUST_PROXY: '1',                 // 本套用 XFF 模拟不同 IP，测试实例显式开启
       // 验证码有效期压到 3 秒：好在秒级验证「旧码过期后允许补发」而不必等 5 分钟
       EMAIL_CODE_TTL_MS: '3000',
       LOGIN_IP_LIMIT: '10000', LOGIN_ACCOUNT_LIMIT: '10000', LOGIN_DIVERSITY_ACCOUNTS: '10000',

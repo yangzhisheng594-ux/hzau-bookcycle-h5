@@ -424,7 +424,16 @@ app.post('/api/auth/admin/login', (req, res) => {
  * 参考：Supabase GoTrue（双令牌 + 邮箱流程）、Auth.js（会话可吊销）、OWASP ASVS V2/V3
  */
 function clientIp(req) {
-  return String((req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '');
+  // 默认只认 TCP 连接的真实来源。X-Forwarded-For 可由任意客户端伪造，
+  // 直接采信会让限流/风控/审计全部可通过换头绕过（实测 30 次换头 30 次放行）。
+  // 部署在可信反代之后才置 TRUST_PROXY=1，此时取最后一跳：
+  // 反代会把真实来源追加到链尾，链首仍是客户端可伪造的，绝不能取 [0]。
+  if (config.trustProxy) {
+    const chain = String(req.headers['x-forwarded-for'] || '').split(',')
+      .map(s => s.trim()).filter(Boolean);
+    if (chain.length) return chain[chain.length - 1];
+  }
+  return String(req.socket.remoteAddress || '');
 }
 
 function securityLog(action, userId, detail, req) {
@@ -2031,24 +2040,35 @@ app.get('/api/orders/counts', authRequired, (req, res) => {
   ok(res, { data: { locked: count('locked'), trading: count('trading'), completed: count('completed') } });
 });
 
-// 超时清扫：locked 超时的订单自动关闭并释放商品
+// 超时清扫：
+//  - locked 超时（默认 48h）→ 自动关闭并释放商品
+//  - trading 超时（默认 7 天）→ 自动关闭并释放商品
+//    本项目是线下交付、无资金托管。卖家确认后若双方都不点完成，书会永远
+//    停在 trading 既不在售也无法成交。对标闲鱼「发货后 10 天自动确认收货」，
+//    我们没有托管资金，所以改为超时释放，不自动判定成交。
 function sweepTimeoutOrders() {
-  const deadline = Date.now() - config.lockTimeoutHours * 3600 * 1000;
+  const lockDeadline = Date.now() - config.lockTimeoutHours * 3600 * 1000;
+  const tradingDeadline = Date.now() - config.tradingTimeoutDays * 24 * 3600 * 1000;
+  const notices = [];
   let changed = false;
   for (const order of db.get('orders')) {
-    if (order.status === 'locked' && Date.parse(order.lockedAt) < deadline) {
-      order.status = 'timeout';
-      order.cancelledAt = now();
-      order.cancelReason = '订单超时自动关闭';
-      releaseBook(db.findById('books', order.bookId), order);
-      notifyUser(order.buyerId, 'order_timeout', '订单超时已关闭',
-        `${bookTitleOf(order.bookId)} 长时间未确认，订单已关闭。`);
-      notifyUser(order.sellerId, 'order_timeout', '订单超时已关闭',
-        `${bookTitleOf(order.bookId)} 长时间未确认，订单已关闭，书已恢复在售。`);
-      changed = true;
-    }
+    const isLocked = order.status === 'locked' && Date.parse(order.lockedAt || order.createdAt) < lockDeadline;
+    const isTrading = order.status === 'trading' && Date.parse(order.tradingAt || order.createdAt) < tradingDeadline;
+    if (!isLocked && !isTrading) continue;
+    const kind = isLocked ? '长时间未确认' : '交易中超时未确认交付';
+    order.status = 'timeout';
+    order.cancelledAt = now();
+    order.cancelReason = `订单超时自动关闭（${kind}）`;
+    releaseBook(db.findById('books', order.bookId), order);
+    notices.push([order.buyerId, '订单超时已关闭', `${bookTitleOf(order.bookId)} ${kind}，订单已关闭。`]);
+    notices.push([order.sellerId, '订单超时已关闭', `${bookTitleOf(order.bookId)} ${kind}，订单已关闭，书已恢复在售。`]);
+    changed = true;
   }
-  if (changed) db.persist();
+  if (changed) {
+    db.persist();
+    for (const [userId, title, content] of notices) notifyUser(userId, 'order_timeout', title, content);
+    db.persist(['notifications']);
+  }
 }
 setInterval(sweepTimeoutOrders, Number(process.env.SWEEP_INTERVAL_MS) || 60 * 1000);
 

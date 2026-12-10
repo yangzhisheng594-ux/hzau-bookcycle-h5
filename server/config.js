@@ -10,6 +10,20 @@ const lockTimeoutHours = (lockEnv !== undefined && String(lockEnv).trim() !== ''
   ? Number(lockEnv)
   : 48;
 
+// 交易中（trading）订单超时：卖家确认后双方都不点完成时，默认流转的等待时长。
+// 对标闲鱼「发货后 10 天自动确认收货」：本平台是线下交付、无资金托管，
+// 因此超时后自动取消并释放商品（而不是自动打款），避免书永久卡死谁也买不到。
+const tradingEnv = process.env.TRADING_TIMEOUT_DAYS;
+const tradingTimeoutDays = (tradingEnv !== undefined && String(tradingEnv).trim() !== '' && Number.isFinite(Number(tradingEnv)) && Number(tradingEnv) > 0)
+  ? Number(tradingEnv)
+  : 7;
+
+// 是否信任 X-Forwarded-For。默认不信任：直连场景下这个头任何人都能伪造，
+// 采信它等于让攻击者每次换一个假 IP 就绕开全部 IP 限流。
+// 只有部署在可信反向代理/CDN 之后才置 TRUST_PROXY=1，此时取 XFF 最后一跳
+// （由代理追加的那个才是真实来源，前面的段落可被客户端伪造）。
+const trustProxy = String(process.env.TRUST_PROXY || '').trim() === '1';
+
 // ── 运行期数据放哪（这是"数据不丢失"的根子）──────────────────────────────────
 // 托管平台部署的动作是「用本地目录覆盖线上同名文件」，没有任何 ignore 机制。
 // 只要 db.json 留在部署包里，每部署一次就会被本地那份冲掉 —— 这正是历史上
@@ -130,6 +144,8 @@ module.exports = {
   // ISBN 查询（ShowAPI #1626 免费接口，100 次/天）。留空则只用本地教材索引。
   showapiAppKey: String(process.env.SHOWAPI_APPKEY || SITE_CONFIG.showapiAppKey || '').trim(),
   lockTimeoutHours,
+  tradingTimeoutDays,
+  trustProxy,
   tokenTtl: '7d',
   // 运行期数据目录（线上在部署包外，本地在包内）
   dataDir: dirWritableOrPackage(DATA_DIR),
