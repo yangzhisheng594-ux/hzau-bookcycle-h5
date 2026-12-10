@@ -5,6 +5,14 @@
       <text class="nav-title">订单沟通</text>
     </view>
 
+    <!-- 无权访问 / 订单不存在：明确错误态，不再显示可输入但发不出去的空聊天 -->
+    <view class="chat-error" v-if="loadError">
+      <text class="chat-error-title">无法打开这个会话</text>
+      <text class="chat-error-desc">订单不存在，或你不是这笔交易的买卖双方。</text>
+      <button class="chat-error-btn" @click="goBack">返回</button>
+    </view>
+
+    <template v-else>
     <view class="tip-bar">建议确认交易后通过<text class="hl">企业微信</text>联系与转账，可留痕、可拉黑。请勿在站内留手机号。</view>
 
     <view class="contact-card" v-if="contact.visible">
@@ -47,6 +55,7 @@
       <input class="composer-input" v-model="draft" placeholder="输入消息（请勿留手机号）" @keyup.enter="send" />
       <button class="send-btn" @click="send">发送</button>
     </view>
+    </template>
   </view>
 </template>
 
@@ -60,12 +69,15 @@ const orderId = route.query.orderId || '';
 const chat = ref({ messages: [], status: '', isSeller: false });
 const contact = ref({ visible: false, reason: '', mode: '' });
 const draft = ref('');
+const loadError = ref(false);
 const myId = ref(null);
 const bookId = ref('');
 let timer = null;
 
 onMounted(async () => {
   await load();
+  // 无权/不存在时不再轮询，避免一直打 404 也避免用户对着空聊天框发消息
+  if (loadError.value) return;
   timer = setInterval(load, 5000); // 轻量轮询，5 秒一次
 });
 onUnmounted(() => { if (timer) clearInterval(timer); });
@@ -88,11 +100,16 @@ async function load() {
   try {
     const res = await wx.cloud.callFunction({ name: 'getChat', data: { orderId } });
     const r = res && res.result;
-    if (!r || !r.success) return;
+    if (!r || !r.success) {
+      // 404/403 = 订单不存在或无权查看，展示错误态并停止后续轮询
+      loadError.value = true;
+      if (timer) { clearInterval(timer); timer = null; }
+      return;
+    }
     chat.value = r.data || { messages: [] };
     bookId.value = r.data.bookId;
     await loadContact();
-  } catch (e) { /* 轮询失败不打扰用户 */ }
+  } catch (e) { /* 网络抖动静默，下一轮重试；只有明确失败才置错误态 */ }
 }
 
 async function loadContact() {
@@ -167,4 +184,8 @@ function goBack() { wx.navigateBack(); }
 .composer { position: fixed; bottom: 0; left: 0; right: 0; max-width: var(--app-max-width); margin: 0 auto; display: flex; gap: calc(16 * var(--rpx)); padding: calc(16 * var(--rpx)) calc(24 * var(--rpx)); border-top: calc(1 * var(--rpx)) solid #edeef0; background: #fff; }
 .composer-input { flex: 1; height: calc(72 * var(--rpx)); padding: 0 calc(20 * var(--rpx)); border: calc(1 * var(--rpx)) solid #e5e8e6; border-radius: calc(36 * var(--rpx)); background: #fafafa; font-size: calc(24 * var(--rpx)); }
 .send-btn { width: calc(130 * var(--rpx)); height: calc(72 * var(--rpx)); border: 0; border-radius: calc(36 * var(--rpx)); background: #166a3f; color: #fff; font-size: calc(24 * var(--rpx)); }
+.chat-error { display: flex; flex-direction: column; align-items: center; padding: calc(180 * var(--rpx)) calc(40 * var(--rpx)) 0; gap: calc(16 * var(--rpx)); }
+.chat-error-title { font-size: calc(32 * var(--rpx)); font-weight: 650; color: #111315; }
+.chat-error-desc { font-size: calc(24 * var(--rpx)); color: #6b7075; text-align: center; line-height: 1.6; }
+.chat-error-btn { margin-top: calc(20 * var(--rpx)); padding: calc(14 * var(--rpx)) calc(60 * var(--rpx)); border: calc(1 * var(--rpx)) solid #d8dce0; border-radius: calc(36 * var(--rpx)); background: #fff; color: #111315; font-size: calc(24 * var(--rpx)); }
 </style>
