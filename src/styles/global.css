@@ -269,6 +269,7 @@ button[disabled] { cursor: not-allowed; }
 }
 .wx-checkbox.disabled { opacity: .4; }
 
-/* 页面切换淡入 */
-.page-fade-enter-active { transition: opacity .16s ease; }
-.page-fade-enter-from { opacity: 0; }
+/* 页面切换：不做淡入。opacity 0→1 的 160ms 过渡在视觉上就是一次白屏，
+ * 直接切换能让页面内容瞬间出现，配合 keep-alive 缓存 tab 页后无加载感。 */
+.page-fade-enter-active { transition: none; }
+.page-fade-enter-from { opacity: 1; }

@@ -266,18 +266,20 @@ async function fetchHomepageBooks(showLoading = true) {
   loadFailed.value = false;
   if (showLoading) wx.showLoading({ title: '加载中...', mask: true });
   try {
-    const res = await wx.cloud.callFunction({ name: 'getBooksForHomepage' });
+    // 两个请求无依赖，并行发出；原来串行等第二个，白多花一次 RTT
+    const [res, seekingRes] = await Promise.all([
+      wx.cloud.callFunction({ name: 'getBooksForHomepage' }),
+      wx.cloud.callFunction({ name: 'getSeekingPosts', data: { page: 1, pageSize: 30 } }).catch(err => {
+        console.warn('[Homepage] unable to load course requests:', err);
+        return null;
+      })
+    ]);
     if (showLoading) wx.hideLoading();
     if (res.result && res.result.success && res.result.data) {
       const bs = res.result.data.bestsellers || [];
       const rr = res.result.data.recentReleases || [];
       let requests = [];
-      try {
-        const seekingRes = await wx.cloud.callFunction({ name: 'getSeekingPosts', data: { page: 1, pageSize: 30 } });
-        if (seekingRes.result && seekingRes.result.success) requests = seekingRes.result.data || [];
-      } catch (requestError) {
-        console.warn('[Homepage] unable to load course requests:', requestError);
-      }
+      if (seekingRes && seekingRes.result && seekingRes.result.success) requests = seekingRes.result.data || [];
       bestsellers.value = bs;
       recentReleases.value = rr;
       allRequests.value = requests;
